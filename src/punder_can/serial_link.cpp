@@ -127,6 +127,7 @@ bool SerialHost::add(SerialLink &link) {
   if (!fNode || fCount >= kMaxLinks || find(link.bridge(), link.port())) return false;
   link.fNode = fNode;
   fLinks[fCount++] = &link;
+  if (!fNode->pin(link.bridge())) fStats.pinFailed++;
   return true;
 }
 

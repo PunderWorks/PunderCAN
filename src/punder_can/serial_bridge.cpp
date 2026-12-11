@@ -92,7 +92,7 @@ void SerialBridge::onConfigure(void *ctx, Node &node, const CanardRxTransfer &t)
     res.result = serial::kResultBadFormat;
   } else {
     res.result = p->fUart.apply(req.baud, req.format, &res.baud);
-    if (res.result == serial::kResultOk) p->setHost(t.source_node_id);
+    if (res.result == serial::kResultOk) b.setHost(*p, t.source_node_id);
   }
   uint8_t buf[PUNDERWORKS_SERIAL_CONFIGURE_RESPONSE_MAX_SIZE];
   uint32_t len = punderworks_serial_ConfigureResponse_encode(&res, buf);
@@ -118,10 +118,26 @@ void SerialBridge::onNode(void *ctx, Node &, const NodeInfo &info, NodeEvent ev)
   SerialBridge &b = *static_cast<SerialBridge *>(ctx);
   for (uint8_t i = 0; i < b.fCount; i++) {
     if (b.fPorts[i]->fHost == info.id) {
-      b.fPorts[i]->setHost(0);
+      b.setHost(*b.fPorts[i], 0);
       b.fStats.hostsLost++;
     }
   }
+}
+
+bool SerialBridge::hosting(uint8_t host) const {
+  for (uint8_t i = 0; i < fCount; i++) {
+    if (fPorts[i]->fHost == host) return true;
+  }
+  return false;
+}
+
+// Moves the port to a new host (0: none), keeping the host pinned while any
+// port has it.
+void SerialBridge::setHost(SerialBridgePort &p, uint8_t host) {
+  uint8_t old = p.fHost;
+  p.setHost(host);
+  if (old && old != host && !hosting(old)) fNode->unpin(old);
+  if (host && !fNode->pin(host)) fStats.pinFailed++;
 }
 
 bool SerialBridge::sendCredit(SerialBridgePort &p, uint32_t nowMs) {

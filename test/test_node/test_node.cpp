@@ -380,7 +380,7 @@ static void test_offline_and_back_online() {
   TEST_ASSERT_EQUAL_INT(2, p.ea.count(61, NodeEvent::kIdentified));  // asked again
 }
 
-static void test_a_full_table_never_evicts_an_online_node() {
+static void test_a_full_table_never_evicts_an_online_node_for_an_unpinned_one() {
   SimBus bus;
   TinyNode a;  // two rows
   CanBus *pa = bus.attach(a);
@@ -401,6 +401,82 @@ static void test_a_full_table_never_evicts_an_online_node() {
   TEST_ASSERT_NOT_NULL(a.find(22));
   TEST_ASSERT_NULL(a.find(21));
   TEST_ASSERT_NOT_NULL(a.find(20));
+}
+
+static void test_pins() {
+  TinyNode a;
+  TEST_ASSERT_FALSE(a.pin(0));
+  TEST_ASSERT_FALSE(a.pin(128));
+  TEST_ASSERT_FALSE(a.pinned(0));
+  for (uint8_t id = 30; id < 30 + Node::kMaxPins; id++) TEST_ASSERT_TRUE(a.pin(id));
+  TEST_ASSERT_TRUE(a.pin(30));  // already pinned
+  TEST_ASSERT_FALSE(a.pin(99));
+  TEST_ASSERT_TRUE(a.pinned(31));
+  a.unpin(31);
+  TEST_ASSERT_FALSE(a.pinned(31));
+  TEST_ASSERT_TRUE(a.pin(99));
+  // Pins outlive stop() and start().
+  SimBus bus;
+  a.start(10, bus.attach(a), kT0);
+  a.stop();
+  TEST_ASSERT_TRUE(a.pinned(99));
+}
+
+// A pinned node joining a table full of online nodes takes the row of the
+// one heard from least recently, whose listeners hear it go offline.
+static void test_a_pinned_node_takes_the_quietest_row() {
+  SimBus bus;
+  TinyNode a;  // two rows
+  Events ev;
+  TEST_ASSERT_TRUE(a.listen(ev.listener()));
+  a.start(10, bus.attach(a), kT0);
+  bus.inject(sim::nodeStatusFrame(20, 1), kT0);
+  bus.inject(sim::nodeStatusFrame(21, 1), kT0 + 50);
+  a.tick(kT0 + 100);
+  bus.inject(sim::nodeStatusFrame(22, 1), kT0 + 100);  // unpinned: no room
+  TEST_ASSERT_NULL(a.find(22));
+  TEST_ASSERT_TRUE(a.pin(22));
+  bus.inject(sim::nodeStatusFrame(22, 1, 1), kT0 + 200);
+  TEST_ASSERT_NOT_NULL(a.find(22));
+  TEST_ASSERT_NULL(a.find(20));  // heard from before 21
+  TEST_ASSERT_NOT_NULL(a.find(21));
+  TEST_ASSERT_EQUAL_INT(1, ev.count(20, NodeEvent::kOffline));
+  TEST_ASSERT_EQUAL_INT(1, ev.count(22, NodeEvent::kAppeared));
+  TEST_ASSERT_EQUAL_UINT32(1, a.stats().evicted);
+  TEST_ASSERT_EQUAL_UINT32(1, a.stats().tableFull);
+
+  // A table of pinned nodes has no row for another.
+  TEST_ASSERT_TRUE(a.pin(21));
+  TEST_ASSERT_TRUE(a.pin(23));
+  bus.inject(sim::nodeStatusFrame(23, 1), kT0 + 300);
+  TEST_ASSERT_NULL(a.find(23));
+  TEST_ASSERT_EQUAL_UINT32(2, a.stats().tableFull);
+}
+
+// A pinned node that goes offline keeps its row: a newcomer takes another
+// offline row or none, and the pinned node comes back to its own.
+static void test_a_pinned_offline_node_keeps_its_row() {
+  SimBus bus;
+  TinyNode a;
+  Events ev;
+  TEST_ASSERT_TRUE(a.listen(ev.listener()));
+  a.start(10, bus.attach(a), kT0);
+  TEST_ASSERT_TRUE(a.pin(20));
+  bus.inject(sim::nodeStatusFrame(20, 1), kT0);  // pinned, then quiet
+  bus.inject(sim::nodeStatusFrame(21, 1), kT0 + 500);  // quiet later
+  for (uint32_t t = kT0; t <= kT0 + 4000; t += 100) a.tick(t);
+  TEST_ASSERT_FALSE(a.find(20)->online);
+  TEST_ASSERT_FALSE(a.find(21)->online);
+  bus.inject(sim::nodeStatusFrame(22, 1), kT0 + 4100);  // takes 21's row, not 20's older one
+  TEST_ASSERT_NOT_NULL(a.find(22));
+  TEST_ASSERT_NULL(a.find(21));
+  TEST_ASSERT_NOT_NULL(a.find(20));
+  bus.inject(sim::nodeStatusFrame(23, 1), kT0 + 4200);  // no row left
+  TEST_ASSERT_NULL(a.find(23));
+  bus.inject(sim::nodeStatusFrame(20, 6, 1), kT0 + 4300);
+  TEST_ASSERT_TRUE(a.find(20)->online);
+  TEST_ASSERT_EQUAL_INT(1, ev.count(20, NodeEvent::kBackOnline));
+  TEST_ASSERT_EQUAL_UINT32(0, a.stats().evicted);
 }
 
 static void test_discovery_tries_that_cannot_be_queued_are_not_counted() {
@@ -970,7 +1046,7 @@ int main(int, char **) {
   RUN_TEST(test_a_node_that_never_answers_gets_no_info);
   RUN_TEST(test_restart_keeps_identity_until_answered_again);
   RUN_TEST(test_offline_and_back_online);
-  RUN_TEST(test_a_full_table_never_evicts_an_online_node);
+  RUN_TEST(test_a_full_table_never_evicts_an_online_node_for_an_unpinned_one);
   RUN_TEST(test_discovery_tries_that_cannot_be_queued_are_not_counted);
   RUN_TEST(test_call_gets_its_response);
   RUN_TEST(test_calls_refused_when_not_online_or_too_big_to_retry);
@@ -993,6 +1069,9 @@ int main(int, char **) {
   RUN_TEST(test_retry_waits_for_room_in_the_pool);
   RUN_TEST(test_a_retry_that_never_gets_room_times_out);
   RUN_TEST(test_frames_for_a_payload);
+  RUN_TEST(test_pins);
+  RUN_TEST(test_a_pinned_node_takes_the_quietest_row);
+  RUN_TEST(test_a_pinned_offline_node_keeps_its_row);
   RUN_TEST(test_a_full_pool_drops_and_counts_received_transfers);
   return UNITY_END();
 }

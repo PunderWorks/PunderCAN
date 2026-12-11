@@ -1,6 +1,6 @@
 {
   "name": "PunderCAN",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "The shared DroneCAN library for PunderWorks boards: DSDL types, libcanard and a small node core.",
   "keywords": ["dronecan", "uavcan", "can", "libcanard", "punderworks"],
   "repository": {

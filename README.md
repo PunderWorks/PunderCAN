@@ -49,7 +49,7 @@ Add it to a PlatformIO environment with a pinned tag:
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.3.0
+	https://github.com/PunderWorks/PunderCAN.git#v0.3.1
 ```
 
 A board builds one node, hands it every received frame, and ticks it from its loop:

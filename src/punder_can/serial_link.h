@@ -94,13 +94,15 @@ public:
   struct Stats {
     uint32_t sendFailed = 0;    // broadcasts the node refused (retried)
     uint32_t poolWaits = 0;     // Data held back to keep serial::kPoolReserve free
+    uint32_t pinFailed = 0;     // a bridge couldn't be pinned (Node::kMaxPins taken)
   };
 
   // Registers Data, Credit and a node listener. Call once at boot, before
   // start(). False if a table is full.
   bool attach(Node &node);
-  // Adds a link (after attach). False when full or its bridge and port are
-  // taken.
+  // Adds a link (after attach) and pins its bridge in the node table
+  // (Node::pin), so the host always notices the bridge going offline. False
+  // when full or its bridge and port are taken.
   bool add(SerialLink &link);
   // Sends queued bytes within each link's credit. Call every loop.
   void tick(uint32_t nowMs);

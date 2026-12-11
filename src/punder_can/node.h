@@ -39,6 +39,7 @@ public:
   static constexpr uint32_t kOfflineMs = 3000;
   static constexpr uint8_t kInfoTries = 3;
   static constexpr uint32_t kInfoTimeoutMs = 1000;
+  static constexpr uint8_t kMaxPins = 4;
 
   struct Stats {
     uint32_t txQueueFull = 0;   // transfers libcanard couldn't queue (pool full)
@@ -46,6 +47,7 @@ public:
     uint32_t rxTransfers = 0;
     uint32_t rxOutOfMemory = 0; // frames dropped because the pool was full (their transfer is lost)
     uint32_t tableFull = 0;     // a new node found no free or offline slot
+    uint32_t evicted = 0;       // nodes dropped from a full table to make room for a pinned one
     uint32_t idConflicts = 0;
     uint32_t ownIdEchoes = 0;   // frames with our source ID that weren't a conflict
   };
@@ -90,6 +92,15 @@ public:
   uint8_t nodeId() const { return fState == State::kOff ? 0 : fNodeId; }
   uint32_t nowMs() const { return fNowMs; }
   uint32_t uptimeS() const;
+
+  // Nodes this one must always track (its controller, a serial host):
+  // when the table is full, a pinned node takes the row of the unpinned
+  // node heard from least recently, whose listeners get kOffline; and an
+  // unpinned newcomer never takes a pinned node's row. Pins outlive stop().
+  // False for a bad ID or when kMaxPins are pinned.
+  bool pin(uint8_t id);
+  void unpin(uint8_t id);
+  bool pinned(uint8_t id) const;
 
   // The node table. nodeAt(i) for i < nodeCapacity(); a row with id 0 is free.
   const NodeInfo *find(uint8_t id) const;
@@ -169,6 +180,7 @@ private:
   uint8_t fSubCount = 0;
   NodeListener *fListeners;
   uint8_t fMaxListeners;
+  uint8_t fPins[kMaxPins] = {};
   uint8_t fListenerCount = 0;
 
   CanardInstance fCanard;

@@ -347,13 +347,58 @@ const NodeInfo *Node::findByName(const char *name, uint8_t after) const {
 
 // A free slot, or the one whose node has been offline longest. A node that
 // is online is never evicted.
+bool Node::pin(uint8_t id) {
+  if (id == 0 || id > CANARD_MAX_NODE_ID) return false;
+  if (pinned(id)) return true;
+  for (uint8_t &p : fPins) {
+    if (p == 0) {
+      p = id;
+      return true;
+    }
+  }
+  return false;
+}
+
+void Node::unpin(uint8_t id) {
+  for (uint8_t &p : fPins) {
+    if (p == id) p = 0;
+  }
+}
+
+bool Node::pinned(uint8_t id) const {
+  if (id == 0) return false;
+  for (uint8_t p : fPins) {
+    if (p == id) return true;
+  }
+  return false;
+}
+
+// Row a was heard from less recently than row b (or there is no b).
+static bool olderThan(const detail::NodeSlot &a, const detail::NodeSlot *b, uint32_t now) {
+  return !b || (uint32_t)(now - a.info.lastSeenMs) > (uint32_t)(now - b->info.lastSeenMs);
+}
+
 detail::NodeSlot *Node::addSlot(uint8_t id) {
   detail::NodeSlot *pick = nullptr;
   for (uint8_t i = 0; i < fMaxNodes; i++) {
     detail::NodeSlot &s = fSlots[i];
     if (s.info.id == 0) { pick = &s; break; }
-    if (s.info.online) continue;
-    if (!pick || (uint32_t)(fNowMs - s.info.lastSeenMs) > (uint32_t)(fNowMs - pick->info.lastSeenMs)) pick = &s;
+    if (s.info.online || pinned(s.info.id)) continue;
+    if (olderThan(s, pick, fNowMs)) pick = &s;
+  }
+  if (!pick && pinned(id)) {
+    // Full of online nodes: a pinned one takes the quietest unpinned row.
+    for (uint8_t i = 0; i < fMaxNodes; i++) {
+      detail::NodeSlot &s = fSlots[i];
+      if (!pinned(s.info.id) && olderThan(s, pick, fNowMs)) pick = &s;
+    }
+    if (pick) {
+      fStats.evicted++;
+      if (pick->info.online) {
+        pick->info.online = false;
+        emit(pick->info, NodeEvent::kOffline);
+      }
+    }
   }
   if (!pick) return nullptr;
   if (pick->infoCall) fClient.cancel(pick->infoCall);
