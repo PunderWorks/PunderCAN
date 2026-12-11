@@ -1007,8 +1007,9 @@ uint8[<=100] reply       # optional text answer, for queries
 - `TextCommandServer` (boards): `attach(node, handler)`; the handler gets the text (NUL-terminated,
   in a buffer that lives only during the call), the caller's node ID and a reply buffer, and
   returns the result.
-- `sendTextCommand(node, dest, text, timeoutMs, callback, ctx)` (Amidala): encodes, calls, and
-  decodes the answer for the callback.
+- `TextCommandSender::send(node, dest, text, timeoutMs, callback, ctx)` (Amidala): encodes, calls
+  once, and decodes the answer for the callback. A fixed table of 8 slots holds each call's
+  callback, so up to 8 commands can wait for answers at once, with no heap.
 
 ## Serial bridging (designed; code in PR B)
 
