@@ -1,0 +1,19 @@
+# PlatformIO build artifacts
+.pio/
+
+# Code coverage reports
+coverage/
+
+# Python
+__pycache__/
+*.pyc
+
+# macOS metadata
+.DS_Store
+
+# VSCode
+.vscode/
+*.code-workspace
+
+# Claude Code internal state
+.claude/
