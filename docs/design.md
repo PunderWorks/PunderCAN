@@ -385,8 +385,15 @@ Design notes on the API:
 - **Node table:** filled from every NodeStatus. A new node, a node whose uptime went backwards, or one that comes back
   after `kOfflineMs` (3 s, three missed NodeStatus) gets a GetNodeInfo request (3 tries). The
   table keeps the reply. When it's full, a new node takes the slot of the node offline longest.
-  A node that is still online is never evicted. If every slot is online, the new node waits,
-  ignored, until a slot frees, and `tableFull` counts it. Features can register for
+  A node that is still online is never evicted for an unpinned one. If every slot is online, the
+  new node waits, ignored, until a slot frees, and `tableFull` counts it.
+- **Pinned nodes** (v0.3.1): `Node::pin(id)` marks up to 4 nodes this one must always track,
+  such as a serial bridge's host. A pinned node joining a full table takes the row of the
+  unpinned node heard from least recently, which gets a `kOffline` event, and `evicted` counts
+  it. A pinned node's row is never reused for an unpinned one, even while it is offline, so it
+  returns to its own row. Pins outlive `stop()`. `SerialBridge` pins each port's host while it
+  has one, and `SerialHost` pins each link's bridge, so neither misses the other leaving on a
+  crowded bus. Features can register for
   "node appeared / restarted / went offline" events, which is how Amidala's DPS link finds
   `com.punderworks.droidpowersense` boards without its own discovery code.
 - **Listen before talk:** after `start()` the node stays silent for 1.5 s, which is longer than the
@@ -463,7 +470,8 @@ From the Amidala session, checked against `DpsCanLink` and `test_dps_can.cpp`:
    transfer ID.
 8. **Identity survives a restart** (C2). The name is kept until GetNodeInfo answers again, so the
    BOOT event and first readings after a DPS reboot aren't filtered out.
-9. **Discovery retries what couldn't be queued, and the table never evicts an online node** (C3).
+9. **Discovery retries what couldn't be queued, and the table never evicts an online node** (C3),
+   except for a pinned one (v0.3.1).
 10. **No false ID conflicts behind bridges** (C4). See *Conflict detection while online*.
 11. **Listening still receives**, and nodes heard while listening are asked for GetNodeInfo once
     online. Amidala's test rig advances the sim clock by `kListenMs` after `start()`.

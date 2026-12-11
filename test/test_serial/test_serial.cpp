@@ -237,6 +237,8 @@ static void test_configure_makes_the_caller_host_and_grants_credit() {
   TEST_ASSERT_TRUE(r.link.configured());
   TEST_ASSERT_EQUAL_UINT8(kAmidala, r.port.host());
   TEST_ASSERT_EQUAL_UINT16(sizeof(r.txBuf), r.link.allowance());
+  TEST_ASSERT_TRUE(r.bridgeNode.pinned(kAmidala));  // its host is always tracked
+  TEST_ASSERT_TRUE(r.amidala.pinned(kBridge));      // and so is the bridge
   TEST_ASSERT_EQUAL_UINT32(1, r.link.stats().credits);
 
   // Baud 0 keeps the rate.
@@ -473,6 +475,7 @@ static void test_bridge_forgets_a_host_that_goes_offline() {
   r.run(Node::kOfflineMs + 1100);
   TEST_ASSERT_EQUAL_UINT8(0, r.port.host());
   TEST_ASSERT_EQUAL_UINT32(1, r.bridge.stats().hostsLost);
+  TEST_ASSERT_FALSE(r.bridgeNode.pinned(kAmidala));
   const uint8_t b = 'x';
   TEST_ASSERT_EQUAL_UINT16(0, r.port.onUartRx(&b, 1, r.now));
 }
@@ -631,6 +634,75 @@ static void test_host_keeps_room_when_the_bus_is_busy() {
   TEST_ASSERT_EQUAL_STRING(out.c_str(), got.c_str());
 }
 
+// A new host takes the pin; when the pins run out, the bridge counts it.
+static void test_host_pins_follow_the_host() {
+  Rig r;
+  r.configure();
+  // Another node configures the port: it becomes host and is pinned.
+  uint8_t buf[8];
+  SerialHost h2;
+  TEST_ASSERT_TRUE(h2.attach(r.other));
+  SerialLink l2(kBridge, 0, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(h2.add(l2));
+  TEST_ASSERT_TRUE(l2.configure(9600, 0, nullptr, nullptr) != 0);
+  r.run(10);
+  TEST_ASSERT_EQUAL_UINT8(kOther, r.port.host());
+  TEST_ASSERT_TRUE(r.bridgeNode.pinned(kOther));
+  TEST_ASSERT_FALSE(r.bridgeNode.pinned(kAmidala));
+
+  for (uint8_t id = 100; r.bridgeNode.pin(id); id++) {
+  }
+  r.configure();  // Amidala again: kOther's pin is released first, so it fits
+  TEST_ASSERT_EQUAL_UINT8(kAmidala, r.port.host());
+  TEST_ASSERT_TRUE(r.bridgeNode.pinned(kAmidala));
+  TEST_ASSERT_EQUAL_UINT32(0, r.bridge.stats().pinFailed);
+  // With every pin taken by others, the host still works, unpinned, counted.
+  r.bridgeNode.unpin(kAmidala);
+  TEST_ASSERT_TRUE(r.bridgeNode.pin(99));
+  r.configure();
+  TEST_ASSERT_EQUAL_UINT8(kAmidala, r.port.host());
+  TEST_ASSERT_EQUAL_UINT32(1, r.bridge.stats().pinFailed);
+
+  Small n;
+  SerialHost h3;
+  TEST_ASSERT_TRUE(h3.attach(n));
+  for (uint8_t id = 100; n.pin(id); id++) {
+  }
+  SerialLink l3(kBridge, 0, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(h3.add(l3));
+  TEST_ASSERT_EQUAL_UINT32(1, h3.stats().pinFailed);
+}
+
+// The bridge's table is full of other boards when the host configures it:
+// pinning makes room for the host, so the bridge still notices it leave.
+static void test_bridge_tracks_its_host_on_a_crowded_bus() {
+  Rig r;
+  uint8_t tid = 0;
+  // Three more boards keep talking; the bridge's 4 rows fill up.
+  auto chatter = [&](uint32_t ms) {
+    for (uint32_t i = 0; i < ms; i += 100) {
+      if (r.now % 500 < 100) {
+        for (uint8_t id = 60; id < 63; id++) r.bus.inject(sim::nodeStatusFrame(id, (r.now - kT0) / 1000, tid), r.now);
+        tid++;
+      }
+      r.run(100);
+    }
+  };
+  r.amidala.stop();
+  chatter(4000);  // Amidala goes offline; a chattering board takes its row
+  r.amidala.start(kAmidala, r.bus.attach(r.amidala), r.now);
+  chatter(2000);
+  TEST_ASSERT_NULL(r.bridgeNode.find(kAmidala));  // back, but no row for it
+  TEST_ASSERT_TRUE(r.link.configure(9600, 0, nullptr, nullptr) != 0);
+  chatter(1500);
+  TEST_ASSERT_EQUAL_UINT8(kAmidala, r.port.host());
+  TEST_ASSERT_NOT_NULL(r.bridgeNode.find(kAmidala));  // pinned: it took a row
+  r.amidala.stop();
+  chatter(Node::kOfflineMs + 1500);
+  TEST_ASSERT_EQUAL_UINT8(0, r.port.host());
+  TEST_ASSERT_EQUAL_UINT32(1, r.bridge.stats().hostsLost);
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_ring_wraps_and_fills);
@@ -653,6 +725,8 @@ int main(int, char **) {
   RUN_TEST(test_host_notices_a_lost_bridge);
   RUN_TEST(test_refused_sends_are_retried);
   RUN_TEST(test_tables_have_limits);
+  RUN_TEST(test_host_pins_follow_the_host);
+  RUN_TEST(test_bridge_tracks_its_host_on_a_crowded_bus);
   RUN_TEST(test_bridge_keeps_room_to_receive_when_the_bus_is_busy);
   RUN_TEST(test_host_keeps_room_when_the_bus_is_busy);
   return UNITY_END();

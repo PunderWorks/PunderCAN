@@ -43,7 +43,9 @@ public:
   virtual uint8_t apply(uint32_t baud, uint8_t format, uint32_t *actualBaud) = 0;
 };
 
-// One UART: its two byte buffers and its host. The firmware moves bytes
+// One UART: its two byte buffers and its host. The bridge pins the host in
+// the node table (Node::pin) while it has one, so it always notices the host
+// going offline, however many boards share the bus. The firmware moves bytes
 // between the UART and the port; SerialBridge moves them over CAN.
 class SerialBridgePort {
 public:
@@ -104,6 +106,7 @@ public:
     uint32_t poolWaits = 0;     // Data held back to keep serial::kPoolReserve free
     uint32_t replyFailed = 0;   // Configure answers the node refused
     uint32_t hostsLost = 0;     // hosts forgotten when they went offline or restarted
+    uint32_t pinFailed = 0;     // a host couldn't be pinned (Node::kMaxPins taken)
   };
 
   // Registers Data, Configure and a node listener. Call once at boot, before
@@ -121,6 +124,8 @@ private:
   static void onConfigure(void *ctx, Node &node, const CanardRxTransfer &t);
   static void onNode(void *ctx, Node &node, const NodeInfo &info, NodeEvent ev);
   SerialBridgePort *find(uint8_t port) const;
+  void setHost(SerialBridgePort &p, uint8_t host);
+  bool hosting(uint8_t host) const;
   bool sendCredit(SerialBridgePort &p, uint32_t nowMs);
   void sendData(SerialBridgePort &p, uint32_t nowMs);
 
