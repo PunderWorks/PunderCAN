@@ -1,0 +1,55 @@
+// A minimal PunderCAN node on an ESP32-S3 or ESP32-C3: it joins the bus at
+// 1 Mbit/s (80 % sample point), sends NodeStatus, answers GetNodeInfo, and
+// prints the bus stats every few seconds. CI compiles it for both chips.
+//
+// Wire a CAN transceiver to TX_PIN / RX_PIN and pick a free node ID.
+#include <Arduino.h>
+
+#include "punder_can/esp32/esp32_twai_bus.h"
+#include "punder_can/static_node.h"
+
+using namespace punder_can;
+
+static const int TX_PIN = 5;
+static const int RX_PIN = 4;
+static const uint8_t NODE_ID = 100;
+
+static Esp32TwaiBus bus;
+static SmallNode node;
+
+void setup() {
+  Serial.begin(115200);
+
+  Esp32TwaiConfig cfg;
+  cfg.txPin = TX_PIN;
+  cfg.rxPin = RX_PIN;
+  if (!bus.begin(cfg)) {
+    Serial.println("CAN: driver failed to start");
+    return;
+  }
+
+  Identity id;
+  id.name = "com.punderworks.example";
+  id.swMajor = 0;
+  id.swMinor = 1;
+  node.setIdentity(id);
+  node.start(NODE_ID, &bus, millis());
+}
+
+void loop() {
+  uint32_t now = millis();
+  bus.service(now);
+  CanardCANFrame f;
+  while (bus.receive(&f)) node.onFrame(f, now);
+  node.tick(now);
+
+  static uint32_t lastPrint = 0;
+  if (now - lastPrint >= 5000) {
+    lastPrint = now;
+    const BusStats &s = bus.stats();
+    Serial.printf("CAN %s: tx %lu (refused %lu) rx %lu, TEC %lu REC %lu, bus-off %lu\n",
+                  Esp32TwaiBus::stateName(bus.state()), (unsigned long)s.txFrames,
+                  (unsigned long)s.txRefused, (unsigned long)s.rxFrames, (unsigned long)s.tec,
+                  (unsigned long)s.rec, (unsigned long)s.busOff);
+  }
+}

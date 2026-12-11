@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # coverage.sh — run the native unit tests instrumented for gcov and generate
 # a line/function/branch coverage report for the library's own code in src/.
-# Generated code (src/dronecan/, once it exists) and test/ are excluded.
+# Generated code (src/dronecan/), the hardware adapters (src/punder_can/esp32/,
+# compiled only for their MCU) and test/ are excluded.
 #
 # Usage:
 #   scripts/coverage.sh                  # HTML report + terminal summary in coverage/
@@ -32,6 +33,7 @@ gcovr_args=(
     --object-directory .pio/build/native-coverage
     --filter 'src/'
     --exclude 'src/dronecan/'
+    --exclude 'src/punder_can/esp32/'
     --print-summary
     --html-details coverage/index.html
     --xml coverage/coverage.xml
