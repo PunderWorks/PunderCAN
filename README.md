@@ -99,6 +99,10 @@ PUNDERCAN_APP_DESCRIPTOR(kAppDesc, "com.punderworks.body", 1, 0, 3, 2, 0, 1, 0);
 node.setIdentity(punder_can::identityFrom(kAppDesc, hwMinor));
 ```
 
+A board that takes firmware updates over CAN adds an `Updatee` (with `Esp32OtaSink`) and an
+`ImageConfirmer` (with `Esp32BootState`), and must build with bootloader rollback on;
+[examples/esp32_node](examples/esp32_node) shows the whole thing.
+
 The node keeps a table of the other nodes (`find`, `findByName`, `NodeListener` events) and makes
 requests with `node.client().call(...)`. The design, including what each part guarantees, is in
 [docs/design.md](docs/design.md#node-core-pr-3).

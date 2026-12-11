@@ -826,8 +826,11 @@ OTA and restart until the target confirms or 60 s pass.
 **Erase before reading.** A flash sector erase stalls the CPU for tens of ms, longer than a whole
 `file.Read` response takes to arrive (about 6 ms), so an erase with a read in flight can overrun
 the controller's receive buffer. An updatee erases the space a read will fill before it sends the
-read, never during one. On ESP32 Arduino boards, `Esp32OtaSink::begin(size)` passes the size to
-`esp_ota_begin`, which erases the whole region before the first read.
+read, never during one. Erasing the whole slot up front isn't the answer either: a 1.3 MB erase
+takes seconds, the node sends nothing meanwhile, and Amidala would see it go offline. So
+`Esp32OtaSink` opens the slot with `OTA_WITH_SEQUENTIAL_WRITES`, which erases each sector inside
+`esp_ota_write` as the writes reach it, and `Updatee` writes from `tick()`: after the response
+that carried the data and before it sends the next read.
 
 **DPS** (Rust, esp-hal, ESP32-C5; its `docs/firmware-update-over-can.md`) implements the same
 updatee:
@@ -880,7 +883,22 @@ Only Amidala serves images; the STM32 bridge never does.
    when the source fails. Its stats carry the latest read's client, offset and time for the
    updater.
 7. Updatee: the state machine over `FirmwareSink`, NodeStatus mode, abort paths, the update
-   marker and confirm rules, and `Esp32OtaSink` with its rollback check. Tested natively with a memory sink and SimBus, including every
+   marker and confirm rules, and `Esp32OtaSink` with its rollback check. *Done:*
+   - `Updatee` (`src/punder_can/updatee.h`) answers BeginFirmwareUpdate (refusing with the sink's
+     reason, the board's busy check, or IN_PROGRESS), sets mode `SOFTWARE_UPDATE`, sends GetInfo
+     and the reads from `tick()` at priority 24 (3 tries of 500 ms each; a request that can't be
+     queued is retried for 5 s), writes and scans each chunk between reads, then checks the size,
+     the descriptor (exactly one, this board's name and hardware) and `FirmwareSink::finish`, and
+     restarts 100 ms later. On failure: the sink is aborted, the old mode comes back, and health is
+     `WARNING` for 10 s; `lastResult()` says why.
+   - `ImageConfirmer` (`src/punder_can/image_confirmer.h`) applies the rollback rules above over a
+     `BootState`. "Transmit works" is measured as no frame refused by the controller
+     (`Node::Stats::busRefused` unchanged): a controller whose frames get no acknowledgement
+     retries them until its queue fills and it refuses more.
+   - `Esp32OtaSink`, `Esp32BootState` and `PUNDERCAN_DEFER_OTA_CONFIRM()`
+     (`src/punder_can/esp32/esp32_ota.h`): the ESP-IDF calls, the NVS marker (namespace
+     `pundercan`, key `updmark`: magic, slot address, source node), and the build-time rollback
+     check. The ESP32 example uses all of them, and CI builds it for the S3 and C3. Tested natively with a memory sink and SimBus, including every
    abort path; CI compiles the ESP32 sink.
 8. Updater, for Amidala: matching, BeginFirmwareUpdate, progress, the failure timeouts and
    verification.

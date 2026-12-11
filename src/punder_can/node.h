@@ -82,6 +82,8 @@ public:
   void setHealth(uint8_t h) { fHealth = h; }
   void setMode(uint8_t m) { fMode = m; }
   void setVendorStatus(uint16_t v) { fVendorStatus = v; }
+  uint8_t health() const { return fHealth; }
+  uint8_t mode() const { return fMode; }
 
   State state() const { return fState; }
   uint8_t nodeId() const { return fState == State::kOff ? 0 : fNodeId; }

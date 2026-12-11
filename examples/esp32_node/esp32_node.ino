@@ -1,12 +1,16 @@
 // A minimal PunderCAN node on an ESP32-S3 or ESP32-C3: it joins the bus at
-// 1 Mbit/s (80 % sample point), sends NodeStatus, answers GetNodeInfo, and
-// prints the bus stats every few seconds. CI compiles it for both chips.
+// 1 Mbit/s (80 % sample point), sends NodeStatus, answers GetNodeInfo,
+// accepts firmware updates over CAN (with rollback), and prints the bus
+// stats every few seconds. CI compiles it for both chips.
 //
 // Wire a CAN transceiver to TX_PIN / RX_PIN and pick a free node ID.
 #include <Arduino.h>
 
 #include "punder_can/app_descriptor.h"
+#include "punder_can/esp32/esp32_ota.h"
 #include "punder_can/esp32/esp32_twai_bus.h"
+#include "punder_can/image_confirmer.h"
+#include "punder_can/updatee.h"
 #include "punder_can/static_node.h"
 
 using namespace punder_can;
@@ -24,8 +28,19 @@ PUNDERCAN_APP_DESCRIPTOR(kAppDesc, "com.punderworks.example", 1, 0, 255, 0, 1, 0
 static Esp32TwaiBus bus;
 static SmallNode node;
 
+// Firmware update over CAN. Arduino must not confirm a new image by itself:
+// ImageConfirmer keeps it only once it works on the bus, else rolls back.
+PUNDERCAN_DEFER_OTA_CONFIRM();
+static Esp32OtaSink otaSink;
+static Esp32BootState bootState;
+static Updatee updatee;
+static ImageConfirmer confirmer;
+
 void setup() {
   Serial.begin(115200);
+
+  confirmer.begin(bootState, millis());
+  updatee.attach(node, otaSink);
 
   Esp32TwaiConfig cfg;
   cfg.txPin = TX_PIN;
@@ -45,6 +60,8 @@ void loop() {
   CanardCANFrame f;
   while (bus.receive(&f)) node.onFrame(f, now);
   node.tick(now);
+  updatee.tick(now);
+  confirmer.tick(node, now);
 
   static uint32_t lastPrint = 0;
   if (now - lastPrint >= 5000) {
