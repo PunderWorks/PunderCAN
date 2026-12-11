@@ -47,6 +47,23 @@ jobs:
         if: failure()
         run: cat sanitizer-logs/* 2>/dev/null || echo "No sanitizer reports."
 
+      # PlatformIO's runner hides a test program's stderr and exit status, so
+      # a suite that dies without a sanitizer report shows nothing. Rebuild
+      # each suite and run its program directly, printing how it ended.
+      - name: Rerun each suite directly
+        if: failure()
+        run: |
+          for dir in test/test_*/; do
+            suite=$(basename "$dir")
+            pio test -e native -f "$suite" --without-testing > /dev/null 2>&1 || { echo "$suite: build failed"; continue; }
+            set +e
+            ./.pio/build/native/program > "out-$suite.txt" 2>&1
+            status=$?
+            set -e
+            echo "== $suite: exit status $status"
+            if [ "$status" -ne 0 ]; then tail -n 40 "out-$suite.txt"; fi
+          done
+
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v4
