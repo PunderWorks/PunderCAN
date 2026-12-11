@@ -673,6 +673,9 @@ are never flashed over CAN. Amidala itself is updated over Wi-Fi, never over CAN
    - `ERROR_INVALID_MODE`: the board says it isn't safe now (it is moving something, say). The
      board decides through a callback; Amidala shows the message;
    - `ERROR_IN_PROGRESS`: an update is already running.
+
+   The target also refuses with `ERROR_INVALID_MODE` and the message "rollback disabled in this
+   build" if it was built without bootloader rollback (see [Rollback](#rollback)).
 4. **Transfer.** The target calls `file.GetInfo`, checks the size fits its slot, then calls
    `file.Read` from offset 0 up, one request in flight, until a response carries fewer than 256
    bytes. Reads are idempotent, so each has 3 tries with a 500 ms timeout. Any error, a size
@@ -681,8 +684,8 @@ are never flashed over CAN. Amidala itself is updated over Wi-Fi, never over CAN
 5. **Check and switch.** As the data streams in, the target scans it for the app descriptor (see
    below). After the last byte it requires: exactly one descriptor, its own board name, its own
    hardware version in range, and the platform's own image check (ESP-IDF's checksum and SHA-256
-   in `esp_ota_end`). Only then does it select the new slot, wait about 100 ms so its last
-   NodeStatus goes out, and restart.
+   in `esp_ota_end`). Only then does it select the new slot, write the
+   [update marker](#rollback), wait about 100 ms so its last NodeStatus goes out, and restart.
 6. **Confirm or roll back.** The new image boots unconfirmed (see [Rollback](#rollback)).
 7. **Verify.** Amidala watches for the target to restart (NodeStatus uptime goes back to 0 and
    the node table re-asks GetNodeInfo) and compares `software_version` major, minor and
@@ -703,8 +706,8 @@ changes until step 5 succeeds.
 
 ### Wire details
 
-- **Path.** `ImageSource::path()` is two bytes, `"f"` plus a counter digit that changes with each
-  staged image. With the path last in `file.Read`'s request (the tail-array encoding), offset (5
+- **Path.** `ImageSource::path()` is two bytes, `"f"` plus a counter digit. The digit only has to
+  differ from the last staged image's (it wraps after 10); nothing may rely on it being unique. With the path last in `file.Read`'s request (the tail-array encoding), offset (5
   bytes) plus path (2) fill exactly one frame, so a read request is a single frame. The server
   answers `NOT_FOUND` for any other path, so a target still reading a replaced image fails
   instead of mixing two images.
@@ -714,6 +717,11 @@ changes until step 5 succeeds.
   CRC: 38 frames, about 6 ms at 1 Mbit/s. With Amidala's turnaround, expect 20–30 KB/s, so about a
   minute for a 1.3 MB ESP32 image. The bus is busy but not blocked, because of the priority. More
   than one read in flight can come later if a minute is too long.
+- **Queues.** A 38-frame response is more than `Esp32TwaiConfig`'s default TX queue of 32. That's
+  fine: the node moves frames from libcanard's queue to the bus until the bus refuses one, keeps
+  the rest, and tries again on every `tick()` and received frame. libcanard's queue is in priority
+  order, so control traffic queued behind a response still goes first. A full response uses 38 of
+  `AmidalaNode`'s 128 pool blocks (4096 B in 32-byte blocks).
 
 ### App descriptor
 
@@ -738,10 +746,17 @@ Little-endian, 8-byte aligned, 80 bytes:
 | 20 | reserved | `uint32[3]` | 0. Room for a size and CRC stamped after the build, if the STM32 bootloader needs them |
 | 32 | board | `char[48]` | The node name, e.g. `com.punderworks.body`, NUL-padded |
 
-- PunderCAN provides the struct and a macro that defines it. The node's `Identity` is built from
-  it (name, software version, VCS commit), so GetNodeInfo and the image can't disagree, and the
-  reference keeps the linker from dropping the descriptor.
-- Readers scan the whole image at 8-byte steps for the magic, then check `layout` and that
+- PunderCAN provides the struct and a macro that defines it, in a header that needs only
+  `<stdint.h>`: no libcanard and no node. A sketch that isn't a PunderCAN node can carry a
+  descriptor and use the scanner, e.g. Amidala V1, and Amidala's own Wi-Fi OTA can refuse an
+  image for another board (`com.punderworks.amidala`, hardware 1 for V1 and 2 for V2, with V2 Lite a
+  minor in V2's range).
+- When the board is a node, its `Identity` is built from the descriptor (name, software version,
+  VCS commit), so GetNodeInfo and the image can't disagree, and the reference keeps the linker
+  from dropping the descriptor. A sketch that isn't a node references it some other way (the
+  macro can take care of it).
+- Readers scan the whole image at 4-byte steps for the magic (the struct is 8-byte aligned in
+  memory, but an ESP32 image file only keeps segments 4-byte aligned), then check `layout` and that
   `board` is NUL-terminated. The scanner holds the magic bit-inverted, so code that scans for
   descriptors doesn't plant a second match in its own image. The scanner is a small state
   machine fed chunk by chunk, so the target checks while streaming and Amidala checks in place.
@@ -751,20 +766,44 @@ Little-endian, 8-byte aligned, 80 bytes:
 
 ### Rollback
 
-ESP32 targets use their two OTA slots and ESP-IDF's rollback. The pinned Arduino-ESP32 (3.3.9)
-builds its bootloader with `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`. A new image boots
-`PENDING_VERIFY`; if it resets before confirming, the bootloader starts the old image again.
+ESP32 targets use their two OTA slots and ESP-IDF's rollback. A new image boots
+`PENDING_VERIFY`; if it resets before it is confirmed, the bootloader starts the old image again.
+
+**Every updatee build must have rollback on** (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`). The
+pinned Arduino-ESP32 (3.3.9) prebuilt libraries have it, but a board with its own
+`sdkconfig.defaults` may not: Amidala's sets it to `n`, and board repos copy each other's setup.
+The ESP32 sink checks the build's `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` and reports itself
+unusable when it's off, and the updatee then refuses `BeginFirmwareUpdate` (see the flow). A
+runtime look at the running slot's state can't tell: an image flashed over USB has no OTA state
+either way.
+
+**The update marker.** Before restarting into a new image, the CAN updatee writes a marker to NVS
+(it survives every kind of reset, unlike RTC memory): the slot it wrote and the node ID that sent
+`BeginFirmwareUpdate` (its `source_node_id`, or the caller when that is 0). Amidala's node ID is a
+setting, not a constant, so this is how the new image knows which node to listen for.
 
 Arduino confirms a pending image itself in `initArduino()` unless the sketch overrides the weak
-`verifyRollbackLater()` to return true. PunderCAN supplies a one-line macro that does that, and
-the updatee then confirms the image only when it has shown it works on the bus:
+`verifyRollbackLater()` to return true. PunderCAN supplies a one-line macro that does that; then
+at startup:
 
-- the node is online (out of its listening phase, with no ID conflict);
-- it has received Amidala's NodeStatus (receive works); and
-- the controller has accepted its own NodeStatus frames (transmit works), for 10 s.
+- **A pending image with the marker** (it came over CAN) is confirmed only when it has shown it
+  works on the bus:
+  - the node is online (out of its listening phase, with no ID conflict);
+  - it has received NodeStatus from the node in the marker (receive works); and
+  - the controller has accepted its own NodeStatus frames (transmit works), for 10 s.
 
-If that hasn't happened 60 s after boot, it calls `esp_ota_mark_app_invalid_rollback_and_reboot()`
-and the old image comes back. Boards may add their own checks before confirming.
+  If that hasn't happened 60 s after boot, it calls
+  `esp_ota_mark_app_invalid_rollback_and_reboot()` and the old image comes back. Boards may add
+  their own checks before confirming.
+- **A pending image without the marker** came some other way, such as the board's own Wi-Fi OTA
+  on a bench or in a droid with CAN off. It is confirmed at once, as Arduino would, or by the
+  board's own check if it supplies one. It never waits for Amidala.
+
+The marker is cleared once the image is confirmed or rolled back.
+
+Amidala's side of this: it must stay on the bus, sending NodeStatus, for at least a minute after
+an update, so its CAN needs an enable of its own, not only the DPS setting. Its UI blocks its own
+OTA and restart until the target confirms or 60 s pass.
 
 DPS implements the same updatee in Rust (esp-hal); the DPS session confirms what its OTA and
 rollback support looks like before its PR.
@@ -799,8 +838,8 @@ Only Amidala serves images; the STM32 bridge never does.
 ### Code PRs
 
 6. App descriptor (struct, macro, scanner) and the file server over `ImageSource`.
-7. Updatee: the state machine over `FirmwareSink`, NodeStatus mode, abort paths, the confirm
-   rules, and `Esp32OtaSink`. Tested natively with a memory sink and SimBus, including every
+7. Updatee: the state machine over `FirmwareSink`, NodeStatus mode, abort paths, the update
+   marker and confirm rules, and `Esp32OtaSink` with its rollback check. Tested natively with a memory sink and SimBus, including every
    abort path; CI compiles the ESP32 sink.
 8. Updater, for Amidala: matching, BeginFirmwareUpdate, progress, the failure timeouts and
    verification.
@@ -820,7 +859,7 @@ Only Amidala serves images; the STM32 bridge never does.
 |---|---|
 | One library for all C/C++ boards; DPS takes only DSDL | Decided |
 | Standard DroneCAN firmware update; no flashing behind a bridge | Decided |
-| Firmware update details: PunderWorks app descriptor, 2-byte image path, confirm after 10 s healthy on the bus, roll back at 60 s | Proposed (PR 6 design) |
+| Firmware update details: PunderWorks app descriptor, 2-byte image path, rollback required, CAN-updated images confirm after 10 s healthy on the bus (roll back at 60 s), others confirm as usual | Proposed (PR 6 design) |
 | Static node IDs (Amidala 10, DPS 60 + circuit) | Decided |
 | Priorities 8 / 16 / 24 | Decided |
 | License: MIT, like libcanard and the DroneCAN DSDL | Decided |
