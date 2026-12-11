@@ -1,0 +1,21 @@
+{
+  "name": "PunderCAN",
+  "version": "0.0.0",
+  "description": "The shared DroneCAN library for PunderWorks boards: DSDL types, libcanard and a small node core.",
+  "keywords": ["dronecan", "uavcan", "can", "libcanard", "punderworks"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PunderWorks/PunderCAN.git"
+  },
+  "license": "MIT",
+  "frameworks": "*",
+  "platforms": "*",
+  "headers": [],
+  "export": {
+    "include": ["src", "library.json", "LICENSE", "README.md"]
+  },
+  "build": {
+    "srcDir": "src",
+    "includeDir": "src"
+  }
+}
