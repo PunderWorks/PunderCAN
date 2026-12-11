@@ -1049,11 +1049,16 @@ or a serial line that used to run through the WCB. Bytes from the device's TX re
 
 ### Code
 
-- `SerialBridgePort` (bridge): over caller-provided RX and TX ring buffers; `onUartRx()`,
-  `nextUartTx()`, `tick()`; applies Configure through a small `UartControl` interface (the STM32
-  adapter in DroidCANBridge's repo).
-- `SerialLink` (host): `configure(bridge, port, baud, format)`, `write()` (queued within credit),
-  a callback for received bytes, and counters for lost and held bytes.
+- `SerialBridgePort` (bridge): one UART over caller-provided RX and TX ring buffers;
+  `onUartRx()`, `nextUartTx()`; applies Configure through a small `UartControl` interface (the
+  STM32 adapter in DroidCANBridge's repo). `SerialBridge` owns the node's Data and Configure
+  subscriptions, routes them to up to 4 ports, and sends batches and Credit in `tick()`.
+- `SerialLink` (host): one bridged port; `configure(baud, format)`, `write()` (queued within
+  credit), a callback for received bytes, and counters for lost and refused bytes. `SerialHost`
+  owns the Data and Credit subscriptions and routes them to up to 4 links. A link starts a new
+  session (seq 0 both ways) when it sends Configure, keeps at most 128 messages unacknowledged,
+  and ignores a Credit for messages it hasn't sent in this session.
+- A node holds one subscription per type, so a node is a bridge or a host, not both.
 
 ## STM32 bridge CAN bootloader (designed; core code in PR L)
 
