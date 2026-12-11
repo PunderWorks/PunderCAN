@@ -25,6 +25,12 @@ uint16_t frameMessageType(uint32_t id) { return (uint16_t)((id >> 8) & 0xFFFFu);
 constexpr uint8_t kTailStart = 0x80;
 constexpr uint8_t kTailEnd = 0x40;
 
+// libcanard memcpy()s the payload even when it is empty, and memcpy from a
+// null pointer is undefined even for 0 bytes (GCC's UBSan stops on it). An
+// empty payload is passed as this instead.
+const uint8_t kNoPayload[1] = {0};
+const uint8_t *orEmpty(const uint8_t *payload) { return payload ? payload : kNoPayload; }
+
 }  // namespace
 
 Node::Node(const Storage &s)
@@ -138,7 +144,7 @@ void Node::conflict() {
 bool Node::broadcast(uint64_t signature, uint16_t dataTypeId, uint8_t *transferId, uint8_t priority,
                      const uint8_t *payload, uint16_t len) {
   if (!canSend()) return false;
-  if (canardBroadcast(&fCanard, signature, dataTypeId, transferId, priority, payload, len) < 0) {
+  if (canardBroadcast(&fCanard, signature, dataTypeId, transferId, priority, orEmpty(payload), len) < 0) {
     fStats.txQueueFull++;
     return false;
   }
@@ -150,7 +156,7 @@ bool Node::respond(const CanardRxTransfer &request, uint64_t signature, const ui
   if (!canSend()) return false;
   uint8_t tid = request.transfer_id;
   if (canardRequestOrRespond(&fCanard, request.source_node_id, signature, (uint8_t)request.data_type_id, &tid,
-                             request.priority, CanardResponse, payload, len) < 0) {
+                             request.priority, CanardResponse, orEmpty(payload), len) < 0) {
     fStats.txQueueFull++;
     return false;
   }
@@ -160,7 +166,7 @@ bool Node::respond(const CanardRxTransfer &request, uint64_t signature, const ui
 
 bool Node::queueRequest(const CallSpec &spec, uint8_t *tid, const uint8_t *payload, uint16_t len) {
   if (canardRequestOrRespond(&fCanard, spec.dest, spec.signature, spec.serviceId, tid, spec.priority,
-                             CanardRequest, payload, len) < 0) {
+                             CanardRequest, orEmpty(payload), len) < 0) {
     fStats.txQueueFull++;
     return false;
   }
