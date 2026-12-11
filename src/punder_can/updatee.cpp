@@ -38,7 +38,7 @@ void Updatee::respondBegin(const CanardRxTransfer &t, uint8_t error, const char 
   fNode->respond(t, UAVCAN_PROTOCOL_FILE_BEGINFIRMWAREUPDATE_SIGNATURE, buf, (uint16_t)len);
 }
 
-void Updatee::onBegin(void *ctx, Node &node, const CanardRxTransfer &t) {
+void Updatee::onBegin(void *ctx, Node &, const CanardRxTransfer &t) {
   Updatee &u = *static_cast<Updatee *>(ctx);
   uavcan_protocol_file_BeginFirmwareUpdateRequest req;
   if (uavcan_protocol_file_BeginFirmwareUpdateRequest_decode(&t, &req)) return;  // malformed: no answer
@@ -61,26 +61,47 @@ void Updatee::onBegin(void *ctx, Node &node, const CanardRxTransfer &t) {
     u.respondBegin(t, UAVCAN_PROTOCOL_FILE_BEGINFIRMWAREUPDATE_RESPONSE_ERROR_UNKNOWN, "no image path");
     return;
   }
-  u.fSource = req.source_node_id ? req.source_node_id : t.source_node_id;
-  u.fPathLen = p.path.len;
-  memcpy(u.fPath, p.path.data, p.path.len);
+  uint8_t source = req.source_node_id ? req.source_node_id : t.source_node_id;
   u.respondBegin(t, UAVCAN_PROTOCOL_FILE_BEGINFIRMWAREUPDATE_RESPONSE_ERROR_OK, nullptr);
+  u.beginUpdate(source, p.path.data, p.path.len);
+}
+
+bool Updatee::startFrom(uint8_t source, const uint8_t *path, uint8_t pathLen) {
+  if (!fNode || fState != State::kIdle || pathLen == 0 || pathLen > kMaxPath) return false;
+  beginUpdate(source, path, pathLen);
+  return true;
+}
+
+void Updatee::beginUpdate(uint8_t source, const uint8_t *path, uint8_t pathLen) {
+  Node &node = *fNode;
+  fSource = source;
+  fPathLen = pathLen;
+  memcpy(fPath, path, pathLen);
 
   // A new attempt ends an earlier failure's warning.
-  if (u.fWarning) {
-    if (node.health() == UAVCAN_PROTOCOL_NODESTATUS_HEALTH_WARNING) node.setHealth(u.fSavedHealth);
-    u.fWarning = false;
+  if (fWarning) {
+    if (node.health() == UAVCAN_PROTOCOL_NODESTATUS_HEALTH_WARNING) node.setHealth(fSavedHealth);
+    fWarning = false;
   }
-  u.fSavedMode = node.mode();
+  fSavedMode = node.mode();
   node.setMode(UAVCAN_PROTOCOL_NODESTATUS_MODE_SOFTWARE_UPDATE);
-  u.fResult = Result::kNone;
-  u.fState = State::kGetInfo;
-  u.fSize = 0;
-  u.fOffset = 0;
-  u.fChunkReady = false;
-  u.fScan.reset();
-  u.fWant = Want::kGetInfo;  // sent from tick(), not from inside a receive callback
-  u.fWantSinceMs = node.nowMs();
+  fSize = 0;
+  fOffset = 0;
+  fChunkReady = false;
+  fScan.reset();
+  if (fSink->handoff(fSource, fPath, fPathLen)) {
+    // The bootloader reads the image after the restart.
+    fResult = Result::kHandedOff;
+    fWant = Want::kNothing;
+    fState = State::kRestarting;
+    fRestartAtMs = node.nowMs() + kRestartDelayMs;
+    fRestartCalled = false;
+    return;
+  }
+  fResult = Result::kNone;
+  fState = State::kGetInfo;
+  fWant = Want::kGetInfo;  // sent from tick(), not from inside a receive callback
+  fWantSinceMs = node.nowMs();
 }
 
 // ---- Requests -------------------------------------------------------------------
@@ -220,6 +241,7 @@ const char *Updatee::resultName(Result r) {
   case Result::kWrongBoard: return "image for another board";
   case Result::kSinkFailed: return "write failed";
   case Result::kImageInvalid: return "image check failed";
+  case Result::kHandedOff: return "handed to the bootloader";
   default: return "none";
   }
 }

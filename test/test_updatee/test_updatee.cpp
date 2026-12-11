@@ -448,7 +448,7 @@ static void test_result_names() {
   const Updatee::Result all[] = {
       Updatee::Result::kServerError,  Updatee::Result::kNoResponse,   Updatee::Result::kSendFailed,
       Updatee::Result::kTooBig,       Updatee::Result::kSizeMismatch, Updatee::Result::kNoDescriptor,
-      Updatee::Result::kWrongBoard,   Updatee::Result::kSinkFailed,   Updatee::Result::kImageInvalid,
+      Updatee::Result::kWrongBoard,   Updatee::Result::kSinkFailed,   Updatee::Result::kImageInvalid, Updatee::Result::kHandedOff,
   };
   for (Updatee::Result x : all) {
     TEST_ASSERT_TRUE(strlen(Updatee::resultName(x)) > 0);
