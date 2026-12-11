@@ -1,0 +1,11 @@
+#pragma once
+#include <punderworks.serial.Configure_req.h>
+#include <punderworks.serial.Configure_res.h>
+
+#define PUNDERWORKS_SERIAL_CONFIGURE_ID 228
+#define PUNDERWORKS_SERIAL_CONFIGURE_SIGNATURE (0xB50B1A20DAA6CC1BULL)
+
+#if defined(__cplusplus) && defined(DRONECAN_CXX_WRAPPERS)
+#include <canard/cxx_wrappers.h>
+SERVICE_MESSAGE_CXX_IFACE(punderworks_serial_Configure, PUNDERWORKS_SERIAL_CONFIGURE_ID, PUNDERWORKS_SERIAL_CONFIGURE_SIGNATURE, PUNDERWORKS_SERIAL_CONFIGURE_REQUEST_MAX_SIZE, PUNDERWORKS_SERIAL_CONFIGURE_RESPONSE_MAX_SIZE);
+#endif

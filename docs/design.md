@@ -918,14 +918,207 @@ Only Amidala serves images; the STM32 bridge never does.
    - `busy()` stays true until the update is done, settling included: Amidala blocks its own OTA
      and restart while it is. It uses one of the node's listener slots.
 
-## Later (designed here before code)
+## Safety stop (designed; code in PR S)
 
-- **`punderworks.serial`** for the bridge: data with sequence numbers, credit-based flow control,
-  and port configuration.
-- **Addressed text command:** carries Amidala's existing `XX:` command strings to the body
-  controller and similar boards.
-- **Safety:** a safety-stop broadcast, plus a timeout on Amidala's heartbeat (its NodeStatus) for
-  boards that move things. A board stops when the heartbeat goes quiet.
+Boards that move things (the body controller's doors and arms, a dome or periscope board, any
+future drive board) must stop when Amidala says so, and also when Amidala stops saying anything.
+Today Amidala decides every stop itself: the e-stop, the motor-off switches, a power stop from
+DroidPowerSense, the remote's failsafe. Over CAN it shares that decision with the boards.
+
+### One message, sent all the time
+
+`punderworks.protocol.Safety` (message 20620) is Amidala's **motion permit**. Amidala broadcasts it
+at 10 Hz and at once on any change, at priority 0 (the highest: it beats every other frame on the
+bus, DPS events included). It is 4 bytes, one frame; 10 frames a second is about 0.1 % of the bus.
+
+```
+uint8 stopped      # groups that must not move: DRIVE 1, DOME 2, BODY 4, OTHER 8 (255: all)
+uint8 reason       # NONE, ESTOP, REMOTE_LOST, POWER, MOTORS_OFF, UPDATE (shown, not acted on)
+uint16 timeout_ms  # stop everything if no Safety arrives for this long (100–2000)
+```
+
+A board moves a group only while **both** hold:
+
+- the controller's latest Safety is fresh: younger than its `timeout_ms` (500 ms until the first
+  one arrives, and clamped to 100–2000 ms), and
+- that group's bit in `stopped` is clear.
+
+So a stop is a state, not an event: a lost frame can't lose a stop, a board that boots or rejoins
+mid-stop is stopped at once, and Amidala crashing, restarting, losing power or losing its CAN
+link stops everything within `timeout_ms`. A board with CAN safety turned on doesn't move after
+boot until it has heard a permit.
+
+- **Groups** let Amidala keep the dome turning while the feet are off (the motor-off switches and
+  power stops are already per drive and dome in Amidala's `MotorLock`). `BODY` covers doors, arms
+  and lifters; `OTHER` is anything else that moves. A board says which groups it owns.
+- **Stopping** means aborting the motion now and refusing motion commands while stopped. It
+  doesn't mean resuming what was interrupted when the permit returns: a board that comes back
+  from a stop does nothing until it's told to move again (like the body controller's `BD:STOP`
+  today). That's why a returning permit can safely clear a stop with no extra "resume" step.
+  Amidala's own re-enable rules (`MotorLock`, `SafetyStopLatch`) decide when `stopped` clears.
+- **Who counts.** Only the controller's messages count: the board is configured with its node ID
+  (a setting, default 10, as Amidala's own ID is a setting). Safety from any other node is
+  ignored, so a stray or misconfigured node can neither stop nor release the droid. A future
+  stand-alone e-stop button board asks Amidala, which then sets the bits.
+- **The timeout comes from Amidala**, so it's set in one place. WirelessCAN adds a little latency;
+  the default 500 ms leaves room for it.
+- **During a firmware update** Amidala stops nothing by itself; the board being updated stops its
+  own motion (`Updatee` refuses while it's busy, through its busy check). `REASON_UPDATE` exists for
+  an Amidala that chooses to stop the droid while it updates a board.
+
+### Code
+
+- `SafetyPublisher` (Amidala): holds `stopped`, `reason` and `timeout_ms`; `set()` publishes at
+  once when they change, `tick()` every 100 ms.
+- `SafetyMonitor` (boards): `attach(node, controllerId, groups)`; `allowed(group)`; `tick()` applies
+  the timeout; a callback fires the moment a group the board owns becomes stopped (so it can abort
+  motion from inside the receive path or the tick, without polling), and again when it's allowed.
+  It also counts permits, stops and timeouts for the board's status page.
+
+## Text commands (designed; code in PR T)
+
+Amidala already drives the body controller, the dome and other boards with short text commands
+(`BD:STOP`, `BD:TOPARMPCT50`, `:OP01`), sent today over serial, through the WCB. Over CAN the same
+strings go straight to the board.
+
+`punderworks.command.Text` (service 232):
+
+```
+uint8[<=120] text        # the board's own command, as on its serial port
+---
+uint8 result             # OK, UNKNOWN, BUSY, REFUSED (e.g. stopped by Safety), INVALID
+uint8[<=100] reply       # optional text answer, for queries
+```
+
+- **Addressed, with an answer.** A service, not a broadcast: the command goes to one node, and the
+  caller learns whether it was understood. Commands are never resent (`tries` 1): a resent
+  "open the door" that was only late would run twice.
+- **The board's own language.** PunderCAN doesn't parse commands. The board passes the text to the
+  same dispatcher its serial port uses, so a command works the same either way.
+- **Streams.** An analog trigger sends about 20 commands a second. Each is a single-frame request
+  and response (`BD:TOPARMPCT50` is 14 bytes: 3 frames), well within the bus. The caller uses
+  `CallSpec::timeoutMs` short enough that a lost answer frees its pending slot quickly.
+- **Priority 16**, below Safety (0) and DPS events (8), above firmware update traffic (24).
+- **Safety first.** Text is never the way to stop: a board refuses motion while Safety says stop,
+  whatever the command says.
+
+### Code
+
+- `TextCommandServer` (boards): `attach(node, handler)`; the handler gets the text (NUL-terminated,
+  in a buffer that lives only during the call), the caller's node ID and a reply buffer, and
+  returns the result.
+- `sendTextCommand(node, dest, text, timeoutMs, callback, ctx)` (Amidala): encodes, calls, and
+  decodes the answer for the callback.
+
+## Serial bridging (designed; code in PR B)
+
+DroidCANBridge (STM32C092) puts a serial device on the bus: a board that only speaks serial,
+or a serial line that used to run through the WCB. Bytes from the device's TX reach a host node
+(normally Amidala), and the host's bytes reach the device's RX.
+
+### Types
+
+- `punderworks.serial.Data` (message 20640): `peer` (the node at the other end), `port` (0 on a
+  one-port bridge), `seq` (+1 per message in this direction), `data` (up to 64 bytes). Messages,
+  not services: a byte stream has no answer to wait for, and a stream of service calls would
+  spend a pending slot and a response per chunk.
+- `punderworks.serial.Credit` (message 20641): `peer`, `port`, `next_seq` (the `seq` it expects
+  next), `window` (bytes it can take now).
+- `punderworks.serial.Configure` (service 228): `port`, `baud` (0: unchanged), `format` (8N1,
+  8E1, 8O1, 8N2); answers `result` and the actual `baud`. The caller becomes the port's host.
+
+### Rules
+
+- **A port has one host**, the node that last configured it. The bridge sends its RX bytes to the
+  host only (`peer` = host) and accepts Data only from the host (`peer` = bridge). Until a host
+  configures it, it sends nothing. If the host goes offline (no NodeStatus for 3 s), the bridge
+  forgets it.
+- **Credit flow control, host to device.** The device's UART is far slower than CAN (9600 baud is
+  under 1 KB/s), so the bridge's TX buffer would overflow. The bridge sends Credit when it is
+  configured, whenever its free space grows by a quarter of the buffer, and at 1 Hz. The host may
+  have at most `window` bytes in flight beyond `next_seq`; it holds the rest. Device to host needs
+  none: Amidala reads far faster than any UART fills.
+- **Batching, device to host.** The bridge sends a Data message when it has 64 bytes, or when the
+  line has been quiet for 2 ms (a few characters at 115200 baud), whichever comes first. So a
+  command line arrives whole, and a 115200-baud stream costs one message per 64 bytes.
+- **Loss.** Frames aren't resent. A gap in `seq` is counted as lost data, so a host can resync its
+  own protocol (most device protocols are line-based and recover by themselves). Credit prevents
+  the overflow that would otherwise be the common loss.
+- **Priority 16** for Data and Credit, 24 for Configure.
+
+### Code
+
+- `SerialBridgePort` (bridge): over caller-provided RX and TX ring buffers; `onUartRx()`,
+  `nextUartTx()`, `tick()`; applies Configure through a small `UartControl` interface (the STM32
+  adapter in DroidCANBridge's repo).
+- `SerialLink` (host): `configure(bridge, port, baud, format)`, `write()` (queued within credit),
+  a callback for received bytes, and counters for lost and held bytes.
+
+## STM32 bridge CAN bootloader (designed; core code in PR L)
+
+The ESP32 boards update into a spare slot and roll back. The STM32C092FC (256 KB flash in 2 KB
+pages) has room for two slots, but not a second copy of its own vector table without help,
+and its ROM bootloader only speaks UART. So it gets a small CAN bootloader of its own, and the
+rest of the firmware-update flow stays the same from Amidala's side.
+
+### Layout
+
+| Flash | Size | What |
+|---|---|---|
+| `0x0800_0000` | 32 KB | Bootloader: a `SmallNode`, an `Updatee` and a flash sink. Never updated over CAN. |
+| `0x0800_8000` | 222 KB | The application, with its app descriptor. Linked to start here; it sets `VTOR` first thing. |
+| `0x0803_F800` | 2 KB | Settings page shared by both: node ID, controller ID, serial settings. |
+
+### Flow
+
+1. The **application** handles `BeginFirmwareUpdate` like any updatee would, except that its sink
+   doesn't write flash: it answers `OK`, writes a **handoff record** (magic, source node, path) to
+   RAM that survives a reset (a `.noinit` section at a fixed address), and resets.
+2. The **bootloader** starts on every reset. If there's a valid handoff record, it clears it and
+   runs the update itself: same node ID, NodeStatus mode `SOFTWARE_UPDATE`, then `GetInfo` and
+   `Read` from the source, erasing each 2 KB page before the read that fills it.
+3. It checks the image as every updatee does (one descriptor, this board, this hardware) plus a
+   CRC-32 over the whole image (below), then restarts into it.
+4. With no handoff record, the bootloader checks the application (descriptor, CRC). A good one
+   runs at once. A bad or missing one (power cut mid-update) keeps the bootloader on the bus, in
+   mode `MAINTENANCE`, answering GetNodeInfo with the bootloader's own identity and accepting
+   `BeginFirmwareUpdate` directly. So the bridge can't be bricked over CAN; the UART ROM bootloader
+   stays the last resort.
+
+There's no rollback (one slot), but there's no need for one: a bad image never runs, because the
+CRC is checked on every boot.
+
+### The image CRC
+
+The STM32 image is a plain binary, with no integrity check of its own (the ESP32 image has
+ESP-IDF's). `scripts/stamp_image.py` writes the image size and a CRC-32 into the descriptor's
+reserved words after the build, as the descriptor layout anticipated:
+
+- `reserved[0]`: image size in bytes;
+- `reserved[1]`: CRC-32 (IEEE, as zlib's) of the whole image with these two words read as 0;
+- `reserved[2]`: `0x53544D50` ("STMP"), so a reader knows the first two are set.
+
+ESP32 images are never stamped (espflash and esptool append a SHA-256 over the image, which a
+later change would break).
+
+### Amidala's side
+
+The application's reset into the bootloader is a restart before the first read. `Updater` must
+treat a restart while it waits for the first read as that handoff, not as the end of the update:
+it keeps serving and waits for reads (the `kNoReads` 10 s window covers the reset and the
+bootloader's 1.5 s listening phase).
+
+### Code (here; the STM32 adapter is in DroidCANBridge's repo)
+
+- `HandoffRecord`: the record's layout, `write()`, `take()` (read and clear) over a caller-given
+  RAM area.
+- `imageStamped()` and `imageCrcOk()`: the stamp and CRC check over an image in memory (flash, on
+  the STM32), with a small table-free CRC-32.
+- `bootDecision()`: given the handoff record and the application's check, what the bootloader
+  does: run the app, update, or stay in maintenance.
+- `HandoffSink`: the application's `FirmwareSink` that writes the handoff record and resets.
+- `Updater`: the restart-before-first-read handoff.
+- `scripts/stamp_image.py`, tested, and `scripts/count_descriptors.py` taught to report the stamp.
 
 ## Decisions log
 
@@ -940,3 +1133,7 @@ Only Amidala serves images; the STM32 bridge never does.
 | Standard bit timing: 1 Mbit/s, 80 % sample point | Decided |
 | Vendor ID blocks ([`docs/ids.md`](ids.md)) | Decided |
 | ESP32 adapter accepts all frames in hardware and drops 11-bit and remote frames in software | Decided (the filter can't select on IDE) |
+| Safety stop: a 10 Hz motion permit from the controller (priority 0, per-group stop bits, timeout from Amidala, default 500 ms); only the configured controller counts | Proposed |
+| Text commands: service 232, the board's own command strings, never resent, result and optional reply | Proposed |
+| Serial bridging: Data and Credit messages, Configure service, one host per port, credit only host to device | Proposed |
+| STM32 bridge: 32 KB CAN bootloader, single app slot with a stamped CRC-32, handoff record in RAM | Proposed |
