@@ -55,12 +55,48 @@ jobs:
           path: coverage/
           retention-days: 30
 
+  # ── DSDL, generated code and the ID register ──────────────────────────────
+  # Regenerates src/dronecan/ from dsdl/ and the pinned upstream commits and
+  # fails if it differs from what's committed, then checks every PunderWorks
+  # type against docs/ids.md (ID, block and frozen signature).
+  dsdl:
+    name: DSDL + Generated Code
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install the generator's dependencies
+        run: pip install empy==3.3.4 pexpect
+
+      - name: Test the register check
+        run: python3 -m unittest discover -s scripts/tests -v
+
+      - name: Regenerate
+        run: python3 scripts/gen_dronecan.py --cache "$RUNNER_TEMP/dronecan-gen"
+
+      - name: Check it matches the committed code
+        run: |
+          if [ -n "$(git status --porcelain -- src/dronecan)" ]; then
+            git status --porcelain -- src/dronecan
+            git diff --stat -- src/dronecan
+            echo "::error::src/dronecan doesn't match dsdl/ and scripts/gen_dronecan.py. Rerun the script and commit the result."
+            exit 1
+          fi
+
+      - name: Check IDs and signatures against docs/ids.md
+        run: python3 scripts/check_ids.py --cache "$RUNNER_TEMP/dronecan-gen"
+
   # ── The only required check on main ───────────────────────────────────────
   # Add every new job to `needs`, or it won't block merges.
   ci-result:
     name: CI Result
     if: always()
-    needs: [test]
+    needs: [test, dsdl]
     runs-on: ubuntu-latest
 
     steps:

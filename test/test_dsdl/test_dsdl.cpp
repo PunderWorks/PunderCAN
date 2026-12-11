@@ -1,0 +1,270 @@
+// Native tests for the generated DroneCAN code (src/dronecan/): the frozen
+// PunderWorks IDs and signatures, and each punderworks.power type sent
+// through two real libcanard instances, so multi-frame transfers (whose CRC
+// is seeded with the signature) are covered too.
+#include <string.h>
+#include <unity.h>
+
+#include <canard.h>
+#include <punderworks.power.BoardStatus.h>
+#include <punderworks.power.Command.h>
+#include <punderworks.power.Event.h>
+#include <punderworks.power.GetBatteryPreset.h>
+
+void setUp() {}
+void tearDown() {}
+
+// ---- Two nodes joined by a wire ---------------------------------------------
+
+namespace {
+
+struct Wire;
+
+struct Peer {
+  CanardInstance ins;
+  alignas(8) uint8_t pool[2048];
+  Wire *wire = nullptr;
+};
+
+struct Wire {
+  Peer a, b;
+  // What b last received. libcanard frees a multi-frame transfer's buffers
+  // when the callback returns, so it is decoded there, into these.
+  bool got = false;
+  bool decodeFailed = false;
+  CanardRxTransfer last;  // header fields only: its payload is gone
+  punderworks_power_Event event;
+  punderworks_power_BoardStatus status;
+  punderworks_power_CommandRequest commandReq;
+  punderworks_power_CommandResponse commandRes;
+  punderworks_power_GetBatteryPresetResponse presetRes;
+
+  // Moves every frame queued on `from` to the other peer.
+  void deliver(Peer &from, uint64_t usec) {
+    Peer &to = (&from == &a) ? b : a;
+    for (const CanardCANFrame *f; (f = canardPeekTxQueue(&from.ins)) != nullptr;) {
+      canardHandleRxFrame(&to.ins, f, usec);
+      canardPopTxQueue(&from.ins);
+    }
+  }
+};
+
+// Every PunderWorks type, both ways.
+bool accept(const CanardInstance *, uint64_t *sig, uint16_t id, CanardTransferType type, uint8_t) {
+  if (type == CanardTransferTypeBroadcast) {
+    if (id == PUNDERWORKS_POWER_EVENT_ID) { *sig = PUNDERWORKS_POWER_EVENT_SIGNATURE; return true; }
+    if (id == PUNDERWORKS_POWER_BOARDSTATUS_ID) { *sig = PUNDERWORKS_POWER_BOARDSTATUS_SIGNATURE; return true; }
+    return false;
+  }
+  if (id == PUNDERWORKS_POWER_COMMAND_ID) { *sig = PUNDERWORKS_POWER_COMMAND_SIGNATURE; return true; }
+  if (id == PUNDERWORKS_POWER_GETBATTERYPRESET_ID) { *sig = PUNDERWORKS_POWER_GETBATTERYPRESET_SIGNATURE; return true; }
+  return false;
+}
+
+Wire *gWire = nullptr;
+
+void onTransfer(CanardInstance *, CanardRxTransfer *t) {
+  Wire &w = *gWire;
+  w.got = true;
+  w.last = *t;
+  bool bad = true;
+  switch (t->data_type_id) {
+  case PUNDERWORKS_POWER_EVENT_ID: bad = punderworks_power_Event_decode(t, &w.event); break;
+  case PUNDERWORKS_POWER_BOARDSTATUS_ID: bad = punderworks_power_BoardStatus_decode(t, &w.status); break;
+  case PUNDERWORKS_POWER_COMMAND_ID:
+    bad = t->transfer_type == CanardTransferTypeRequest ? punderworks_power_CommandRequest_decode(t, &w.commandReq)
+                                                        : punderworks_power_CommandResponse_decode(t, &w.commandRes);
+    break;
+  case PUNDERWORKS_POWER_GETBATTERYPRESET_ID:
+    bad = punderworks_power_GetBatteryPresetResponse_decode(t, &w.presetRes);
+    break;
+  default: break;
+  }
+  w.decodeFailed = bad;
+}
+
+void init(Wire &w) {
+  gWire = &w;
+  canardInit(&w.a.ins, w.a.pool, sizeof(w.a.pool), onTransfer, accept, nullptr);
+  canardInit(&w.b.ins, w.b.pool, sizeof(w.b.pool), onTransfer, accept, nullptr);
+  canardSetLocalNodeID(&w.a.ins, 61);
+  canardSetLocalNodeID(&w.b.ins, 10);
+}
+
+}  // namespace
+
+// ---- Frozen IDs and signatures (docs/ids.md) --------------------------------
+
+static void test_frozen_ids_and_signatures() {
+  TEST_ASSERT_EQUAL_UINT16(20600, PUNDERWORKS_POWER_EVENT_ID);
+  TEST_ASSERT_EQUAL_UINT16(20601, PUNDERWORKS_POWER_BOARDSTATUS_ID);
+  TEST_ASSERT_EQUAL_UINT16(220, PUNDERWORKS_POWER_COMMAND_ID);
+  TEST_ASSERT_EQUAL_UINT16(221, PUNDERWORKS_POWER_GETBATTERYPRESET_ID);
+  TEST_ASSERT_EQUAL_HEX64(0x50A52C45A5503BD1ull, PUNDERWORKS_POWER_EVENT_SIGNATURE);
+  TEST_ASSERT_EQUAL_HEX64(0x1B0A60DB071677B7ull, PUNDERWORKS_POWER_BOARDSTATUS_SIGNATURE);
+  TEST_ASSERT_EQUAL_HEX64(0x53372AA63BFFA665ull, PUNDERWORKS_POWER_COMMAND_SIGNATURE);
+  TEST_ASSERT_EQUAL_HEX64(0xEED447E0DF4DCAB3ull, PUNDERWORKS_POWER_GETBATTERYPRESET_SIGNATURE);
+}
+
+// ---- Round trips -------------------------------------------------------------
+
+static void test_event_round_trip() {
+  Wire w;
+  init(w);
+  punderworks_power_Event msg;
+  msg.circuit_id = 2;
+  msg.event = 7;
+  msg.argument = 0xBEEF;
+  uint8_t buf[PUNDERWORKS_POWER_EVENT_MAX_SIZE];
+  uint32_t len = punderworks_power_Event_encode(&msg, buf);
+  uint8_t tid = 0;
+  TEST_ASSERT_TRUE(canardBroadcast(&w.a.ins, PUNDERWORKS_POWER_EVENT_SIGNATURE, PUNDERWORKS_POWER_EVENT_ID, &tid,
+                                   CANARD_TRANSFER_PRIORITY_HIGH, buf, (uint16_t)len) > 0);
+  w.deliver(w.a, 1000);
+  TEST_ASSERT_TRUE(w.got);
+  TEST_ASSERT_EQUAL_UINT16(PUNDERWORKS_POWER_EVENT_ID, w.last.data_type_id);
+  TEST_ASSERT_EQUAL_UINT8(61, w.last.source_node_id);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  const punderworks_power_Event &out = w.event;
+  TEST_ASSERT_EQUAL_UINT8(2, out.circuit_id);
+  TEST_ASSERT_EQUAL_UINT8(7, out.event);
+  TEST_ASSERT_EQUAL_UINT16(0xBEEF, out.argument);
+}
+
+static void test_board_status_round_trip() {
+  Wire w;
+  init(w);
+  punderworks_power_BoardStatus msg;
+  msg.circuit_id = 1;
+  msg.status_flags = 0x0123;
+  msg.preset_id = 4;
+  msg.board_temp_c = -12;
+  msg.vbat_adc = 24.5f;  // exact in float16
+  uint8_t buf[PUNDERWORKS_POWER_BOARDSTATUS_MAX_SIZE];
+  uint32_t len = punderworks_power_BoardStatus_encode(&msg, buf);
+  uint8_t tid = 0;
+  canardBroadcast(&w.a.ins, PUNDERWORKS_POWER_BOARDSTATUS_SIGNATURE, PUNDERWORKS_POWER_BOARDSTATUS_ID, &tid,
+                  CANARD_TRANSFER_PRIORITY_LOW, buf, (uint16_t)len);
+  w.deliver(w.a, 1000);
+  TEST_ASSERT_TRUE(w.got);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  const punderworks_power_BoardStatus &out = w.status;
+  TEST_ASSERT_EQUAL_UINT8(1, out.circuit_id);
+  TEST_ASSERT_EQUAL_HEX16(0x0123, out.status_flags);
+  TEST_ASSERT_EQUAL_UINT8(4, out.preset_id);
+  TEST_ASSERT_EQUAL_INT8(-12, out.board_temp_c);
+  TEST_ASSERT_EQUAL_FLOAT(24.5f, out.vbat_adc);
+}
+
+static void test_command_request_and_response() {
+  Wire w;
+  init(w);
+  punderworks_power_CommandRequest req;
+  req.command = PUNDERWORKS_POWER_COMMAND_REQUEST_RESTORE;
+  uint8_t buf[PUNDERWORKS_POWER_COMMAND_REQUEST_MAX_SIZE];
+  uint32_t len = punderworks_power_CommandRequest_encode(&req, buf);
+  uint8_t tid = 5;
+  canardRequestOrRespond(&w.b.ins, 61, PUNDERWORKS_POWER_COMMAND_SIGNATURE, PUNDERWORKS_POWER_COMMAND_ID, &tid,
+                         CANARD_TRANSFER_PRIORITY_MEDIUM, CanardRequest, buf, (uint16_t)len);
+  w.deliver(w.b, 1000);
+  TEST_ASSERT_TRUE(w.got);
+  TEST_ASSERT_EQUAL_UINT8(CanardTransferTypeRequest, w.last.transfer_type);
+  TEST_ASSERT_EQUAL_UINT8(5, w.last.transfer_id);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  const punderworks_power_CommandRequest &gotReq = w.commandReq;
+  TEST_ASSERT_EQUAL_UINT8(PUNDERWORKS_POWER_COMMAND_REQUEST_RESTORE, gotReq.command);
+
+  w.got = false;
+  punderworks_power_CommandResponse res;
+  res.result = PUNDERWORKS_POWER_COMMAND_RESPONSE_RESULT_PENDING_REGEN;
+  res.status_flags = 0x8001;
+  uint8_t rbuf[PUNDERWORKS_POWER_COMMAND_RESPONSE_MAX_SIZE];
+  len = punderworks_power_CommandResponse_encode(&res, rbuf);
+  uint8_t rtid = w.last.transfer_id;
+  canardRequestOrRespond(&w.a.ins, 10, PUNDERWORKS_POWER_COMMAND_SIGNATURE, PUNDERWORKS_POWER_COMMAND_ID, &rtid,
+                         w.last.priority, CanardResponse, rbuf, (uint16_t)len);
+  w.deliver(w.a, 2000);
+  TEST_ASSERT_TRUE(w.got);
+  TEST_ASSERT_EQUAL_UINT8(CanardTransferTypeResponse, w.last.transfer_type);
+  TEST_ASSERT_EQUAL_UINT8(5, w.last.transfer_id);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  const punderworks_power_CommandResponse &gotRes = w.commandRes;
+  TEST_ASSERT_EQUAL_UINT8(PUNDERWORKS_POWER_COMMAND_RESPONSE_RESULT_PENDING_REGEN, gotRes.result);
+  TEST_ASSERT_EQUAL_HEX16(0x8001, gotRes.status_flags);
+}
+
+// The longest PunderWorks transfer: up to 6 frames.
+static void test_battery_preset_multi_frame_response() {
+  Wire w;
+  init(w);
+  punderworks_power_GetBatteryPresetResponse res;
+  memset(&res, 0, sizeof(res));
+  res.index = 3;
+  res.count = 9;
+  res.preset_id = 12;
+  res.chemistry = PUNDERWORKS_POWER_GETBATTERYPRESET_RESPONSE_CHEM_LIFEPO4;
+  res.cells = 8;
+  res.full_v = 29.0f;
+  res.empty_v = 20.0f;
+  const char *name = "LiFePO4 8S 24V tool pack 31ch";  // 30 chars, under the 31 limit
+  res.name.len = (uint8_t)strlen(name);
+  memcpy(res.name.data, name, res.name.len);
+  uint8_t buf[PUNDERWORKS_POWER_GETBATTERYPRESET_RESPONSE_MAX_SIZE];
+  uint32_t len = punderworks_power_GetBatteryPresetResponse_encode(&res, buf);
+  TEST_ASSERT_TRUE(len > 7);  // more than one frame
+  uint8_t tid = 9;
+  int16_t frames = canardRequestOrRespond(&w.a.ins, 10, PUNDERWORKS_POWER_GETBATTERYPRESET_SIGNATURE,
+                                          PUNDERWORKS_POWER_GETBATTERYPRESET_ID, &tid, CANARD_TRANSFER_PRIORITY_MEDIUM,
+                                          CanardResponse, buf, (uint16_t)len);
+  TEST_ASSERT_TRUE(frames > 1);
+  w.deliver(w.a, 1000);
+  TEST_ASSERT_TRUE(w.got);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  const punderworks_power_GetBatteryPresetResponse &out = w.presetRes;
+  TEST_ASSERT_EQUAL_UINT8(3, out.index);
+  TEST_ASSERT_EQUAL_UINT8(9, out.count);
+  TEST_ASSERT_EQUAL_UINT8(12, out.preset_id);
+  TEST_ASSERT_EQUAL_UINT8(PUNDERWORKS_POWER_GETBATTERYPRESET_RESPONSE_CHEM_LIFEPO4, out.chemistry);
+  TEST_ASSERT_EQUAL_UINT8(8, out.cells);
+  TEST_ASSERT_EQUAL_FLOAT(29.0f, out.full_v);
+  TEST_ASSERT_EQUAL_FLOAT(20.0f, out.empty_v);
+  TEST_ASSERT_EQUAL_UINT8(strlen(name), out.name.len);
+  TEST_ASSERT_EQUAL_MEMORY(name, out.name.data, out.name.len);
+}
+
+// A receiver with a different signature drops multi-frame transfers: the CRC
+// doesn't match. This is why shipped signatures are frozen.
+static bool acceptWrongSig(const CanardInstance *, uint64_t *sig, uint16_t id, CanardTransferType, uint8_t) {
+  if (id != PUNDERWORKS_POWER_GETBATTERYPRESET_ID) return false;
+  *sig = PUNDERWORKS_POWER_GETBATTERYPRESET_SIGNATURE ^ 1;
+  return true;
+}
+
+static void test_signature_mismatch_drops_multi_frame() {
+  Wire w;
+  init(w);
+  canardInit(&w.b.ins, w.b.pool, sizeof(w.b.pool), onTransfer, acceptWrongSig, nullptr);
+  canardSetLocalNodeID(&w.b.ins, 10);
+  punderworks_power_GetBatteryPresetResponse res;
+  memset(&res, 0, sizeof(res));
+  res.name.len = 20;
+  uint8_t buf[PUNDERWORKS_POWER_GETBATTERYPRESET_RESPONSE_MAX_SIZE];
+  uint32_t len = punderworks_power_GetBatteryPresetResponse_encode(&res, buf);
+  uint8_t tid = 0;
+  canardRequestOrRespond(&w.a.ins, 10, PUNDERWORKS_POWER_GETBATTERYPRESET_SIGNATURE,
+                         PUNDERWORKS_POWER_GETBATTERYPRESET_ID, &tid, CANARD_TRANSFER_PRIORITY_MEDIUM, CanardResponse,
+                         buf, (uint16_t)len);
+  w.deliver(w.a, 1000);
+  TEST_ASSERT_FALSE(w.got);
+}
+
+int main(int, char **) {
+  UNITY_BEGIN();
+  RUN_TEST(test_frozen_ids_and_signatures);
+  RUN_TEST(test_event_round_trip);
+  RUN_TEST(test_board_status_round_trip);
+  RUN_TEST(test_command_request_and_response);
+  RUN_TEST(test_battery_preset_multi_frame_response);
+  RUN_TEST(test_signature_mismatch_drops_multi_frame);
+  return UNITY_END();
+}

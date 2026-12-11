@@ -77,7 +77,7 @@ src/dronecan/             Generated: libcanard + types. Never edited by hand.
 src/punder_can/           Node core (C++)
 src/punder_can/esp32/     TWAI adapter, compiled only when ESP_PLATFORM is defined
 scripts/gen_dronecan.py   Generator (ported from Amidala, same pins)
-scripts/check_signatures.py
+scripts/check_ids.py      Checks dsdl/ against docs/ids.md (IDs, blocks, frozen signatures)
 scripts/native_sanitizers.py, coverage.sh, coverage_flags.py
 test/                     Native unit tests, including a simulated multi-node bus
 docs/                     This file, ids.md, protocol notes
@@ -111,10 +111,14 @@ Amidala's set plus:
 - `scripts/gen_dronecan.py` is Amidala's script with the same pins for dronecan_dsdlc, pydronecan,
   DSDL and libcanard. The DroidPowerSense pin goes away: it reads `dsdl/` from this repo.
 - CI regenerates and fails on any diff.
-- `scripts/check_signatures.py` recomputes every `punderworks.*` signature with pydronecan and
-  compares it with a committed table (`dsdl/signatures.txt`). Changing a frozen signature fails CI.
-  A new type is added to the table in the same PR. DPS's `dsdl_signatures.rs` keeps checking its
-  own constants.
+- `scripts/check_ids.py` recomputes every `punderworks.*` signature with pydronecan and compares
+  it, with the type's ID, to its row in [`docs/ids.md`](ids.md). The ID must also lie in its
+  namespace's block. So the register is the one table of record: a new type gets its row in the
+  same PR, and changing a shipped type's fields fails CI. DPS's `dsdl_signatures.rs` keeps checking
+  its own constants.
+- `test/test_dsdl` sends each PunderWorks type between two real libcanard instances, including the
+  multi-frame GetBatteryPreset reply, and checks the frozen IDs and signatures in the generated
+  headers.
 - After this lands, DroidPowerSense should point at this repo for its DSDL. That's a change in DPS's
   repo, which I'll report to its session rather than make.
 
@@ -230,6 +234,10 @@ using BridgeNode  = StaticNode<1024, 4, 8, 2>;
     try is ignored, as in Amidala today.
   - The callback runs once, with the response or a timeout.
   - The number of pending calls is fixed (`MaxPending`).
+- **Decode in the handler.** libcanard frees a multi-frame transfer's buffer blocks as soon as the
+  receive callback returns, so a handler must decode the `CanardRxTransfer` before it returns and
+  must not keep the pointer. (Found writing PR 2's tests: a copy decoded afterwards read a
+  reused block.)
 - **Routing:** `shouldAccept` accepts a transfer only if a subscription matches its type and ID,
   and returns that subscription's signature. Core types (NodeStatus, GetNodeInfo) are
   subscriptions that the node registers itself. Any request without a subscription is left

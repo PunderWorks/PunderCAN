@@ -33,11 +33,28 @@ settled there. Vendor IDs are assigned only in [docs/ids.md](docs/ids.md).
 A separate Claude session in `~/repos/Amidala` coordinates the overall CAN plan. Don't edit other
 repos from here: read them, and report what they need to that session.
 
-## Generated code
+## DSDL and generated code
 
-Generated code (dronecan_dsdlc output and vendored libcanard, under `src/dronecan/` once it
-exists) is never edited by hand. Change the DSDL or the generator's inputs and rerun the
-generator. CI regenerates and fails if the result differs from what is committed.
+`dsdl/punderworks/` is the source of truth for every PunderWorks type. `src/dronecan/`
+(dronecan_dsdlc output plus vendored libcanard) is generated from it and never edited by hand:
+change `dsdl/`, or a pin or `TYPES` in `scripts/gen_dronecan.py`, and rerun
+
+```
+pip install empy==3.3.4 pexpect      # CI uses Python 3.11
+python3 scripts/gen_dronecan.py
+python3 scripts/check_ids.py
+```
+
+`check_ids.py` checks every type against [docs/ids.md](docs/ids.md): its ID, its family's block
+and its signature. A new type's register row goes in the same PR. CI regenerates, fails on any
+diff, and runs the check; `scripts/tests/` holds the check's own tests
+(`python3 -m unittest discover -s scripts/tests`).
+
+Generated headers are included by flat name (`<canard.h>`, `<uavcan.protocol.NodeStatus.h>`):
+`library.json` exports `src/dronecan` as the include directory.
+
+libcanard frees a multi-frame transfer's buffers when its receive callback returns. Decode inside
+the handler and never keep the `CanardRxTransfer` pointer.
 
 ## Testing
 

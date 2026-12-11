@@ -12,10 +12,10 @@
   "platforms": "*",
   "headers": [],
   "export": {
-    "include": ["src", "library.json", "LICENSE", "README.md"]
+    "include": ["src", "dsdl", "library.json", "LICENSE", "README.md"]
   },
   "build": {
     "srcDir": "src",
-    "includeDir": "src"
+    "includeDir": "src/dronecan"
   }
 }
