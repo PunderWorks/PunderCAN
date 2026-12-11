@@ -684,8 +684,8 @@ are never flashed over CAN. Amidala itself is updated over Wi-Fi, never over CAN
 5. **Check and switch.** As the data streams in, the target scans it for the app descriptor (see
    below). After the last byte it requires: exactly one descriptor, its own board name, its own
    hardware version in range, and the platform's own image check (ESP-IDF's checksum and SHA-256
-   in `esp_ota_end`). Only then does it select the new slot, write the
-   [update marker](#rollback), wait about 100 ms so its last NodeStatus goes out, and restart.
+   in `esp_ota_end`). Only then does it write the [update marker](#rollback), select the new slot,
+   wait about 100 ms so its last NodeStatus goes out, and restart.
 6. **Confirm or roll back.** The new image boots unconfirmed (see [Rollback](#rollback)).
 7. **Verify.** Amidala watches for the target to restart (NodeStatus uptime goes back to 0 and
    the node table re-asks GetNodeInfo) and compares `software_version` major, minor and
@@ -799,7 +799,19 @@ at startup:
   on a bench or in a droid with CAN off. It is confirmed at once, as Arduino would, or by the
   board's own check if it supplies one. It never waits for Amidala.
 
-The marker is cleared once the image is confirmed or rolled back.
+The marker never outlives the boot it was written for:
+
+- The updatee writes it *before* selecting the new slot. A power cut between the two leaves the
+  old image booting with a marker for the other slot, which the next rule clears. The other order
+  would boot the new image without a marker, and it would confirm untested.
+- At startup the marker counts only if the running slot is the one it names and that image is
+  `PENDING_VERIFY`. Otherwise (after a rollback, a USB flash, or a failed restart) it is cleared
+  and ignored.
+- It is cleared as soon as the image is confirmed, and just before
+  `esp_ota_mark_app_invalid_rollback_and_reboot()`.
+
+So an image installed later into that slot over Wi-Fi or USB never finds a marker and never waits
+for Amidala.
 
 Amidala's side of this: it must stay on the bus, sending NodeStatus, for at least a minute after
 an update, so its CAN needs an enable of its own, not only the DPS setting. Its UI blocks its own
