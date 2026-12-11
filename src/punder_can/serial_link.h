@@ -93,6 +93,7 @@ public:
 
   struct Stats {
     uint32_t sendFailed = 0;    // broadcasts the node refused (retried)
+    uint32_t poolWaits = 0;     // Data held back to keep serial::kPoolReserve free
   };
 
   // Registers Data, Credit and a node listener. Call once at boot, before

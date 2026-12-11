@@ -154,6 +154,10 @@ void SerialBridge::sendData(SerialBridgePort &p, uint32_t nowMs) {
     msg.data.len = (uint8_t)p.fRx.peek(msg.data.data, serial::kMaxData);
     uint8_t buf[PUNDERWORKS_SERIAL_DATA_MAX_SIZE];
     uint32_t len = punderworks_serial_Data_encode(&msg, buf);
+    if (fNode->poolFree() < Node::framesFor((uint16_t)len) + serial::kPoolReserve) {
+      fStats.poolWaits++;
+      return;  // the bus is busy; send once frames drain
+    }
     if (!fNode->broadcast(PUNDERWORKS_SERIAL_DATA_SIGNATURE, PUNDERWORKS_SERIAL_DATA_ID, &fDataTid,
                           serial::kDataPriority, buf, (uint16_t)len)) {
       fStats.sendFailed++;

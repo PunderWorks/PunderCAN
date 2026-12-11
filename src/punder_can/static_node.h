@@ -73,7 +73,11 @@ private:
 
 // Amidala: many boards, DPS catalog and parameter reads in flight.
 typedef StaticNode<4096, 16, 24, 4, 16, 32, 16> AmidalaNode;
-// Small boards (the STM32 bridge, the body controller): a few peers.
-typedef StaticNode<1024, 4, 8, 2, 2, 4, 8> SmallNode;
+// Small boards (the body controller, the dome): every node on the bus fits
+// the table, with room for a few more.
+typedef StaticNode<1024, 8, 8, 2, 2, 4, 8> SmallNode;
+// The STM32 bridge: serial streams both ways need pool room (a full
+// serial.Data is 10 frames), on top of SmallNode's peers.
+typedef StaticNode<2048, 8, 12, 4, 4, 8, 8> BridgeNode;
 
 }  // namespace punder_can

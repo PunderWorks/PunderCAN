@@ -28,6 +28,9 @@ constexpr uint8_t kResultBadFormat = 3;
 constexpr uint8_t kMaxData = 64;          // bytes in one Data message
 constexpr uint8_t kDataPriority = 16;     // Data and Credit
 constexpr uint8_t kConfigurePriority = 24;
+// Pool blocks Data never takes: room to receive, and to send NodeStatus,
+// Credit and answers, while a busy bus keeps frames queued.
+constexpr uint16_t kPoolReserve = 8;
 }  // namespace serial
 
 // The UART behind a port: the STM32 adapter in DroidCANBridge's repo.
@@ -98,6 +101,7 @@ public:
 
   struct Stats {
     uint32_t sendFailed = 0;    // broadcasts the node refused (retried)
+    uint32_t poolWaits = 0;     // Data held back to keep serial::kPoolReserve free
     uint32_t replyFailed = 0;   // Configure answers the node refused
     uint32_t hostsLost = 0;     // hosts forgotten when they went offline or restarted
   };
