@@ -1,4 +1,7 @@
 #pragma once
+#include "punderworks.audio.Control.h"
+#include "punderworks.audio.Play.h"
+#include "punderworks.audio.Status.h"
 #include "punderworks.power.BoardStatus.h"
 #include "punderworks.power.Command.h"
 #include "punderworks.power.Event.h"

@@ -617,7 +617,8 @@ doesn't use. DPS's IDs are already inside them.
 | Command | `punderworks.command` | 20660–20679 | 232–233 | Addressed text commands (`XX:` strings) |
 | Body | `punderworks.body` | 20680–20699 | 234–235 | |
 | Wireless (WirelessCAN) | `punderworks.wireless` | 20700–20719 | 236–237 | Link stats |
-| Reserved | | 20720–20789, 20800–20999 | 200–209, 238–239, 243–255 | Assigned through `docs/ids.md` by PR |
+| Audio (Amidala) | `punderworks.audio` | 20720–20739 | 238–239 | Play, Control, Status |
+| Reserved | | 20740–20789, 20800–20999 | 200–209, 243–255 | Assigned through `docs/ids.md` by PR |
 
 Arbitration only compares type IDs between frames of the same priority, so these blocks don't
 order anything. Urgency comes from the priority field. Safety stop goes at priority 8, or lower

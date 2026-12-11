@@ -6,6 +6,9 @@
 #include <unity.h>
 
 #include <canard.h>
+#include <punderworks.audio.Control.h>
+#include <punderworks.audio.Play.h>
+#include <punderworks.audio.Status.h>
 #include <punderworks.power.BoardStatus.h>
 #include <punderworks.power.Command.h>
 #include <punderworks.power.Event.h>
@@ -38,6 +41,9 @@ struct Wire {
   punderworks_power_CommandRequest commandReq;
   punderworks_power_CommandResponse commandRes;
   punderworks_power_GetBatteryPresetResponse presetRes;
+  punderworks_audio_Status audioStatus;
+  punderworks_audio_PlayRequest playReq;
+  punderworks_audio_ControlRequest controlReq;
 
   // Moves every frame queued on `from` to the other peer.
   void deliver(Peer &from, uint64_t usec) {
@@ -54,10 +60,13 @@ bool accept(const CanardInstance *, uint64_t *sig, uint16_t id, CanardTransferTy
   if (type == CanardTransferTypeBroadcast) {
     if (id == PUNDERWORKS_POWER_EVENT_ID) { *sig = PUNDERWORKS_POWER_EVENT_SIGNATURE; return true; }
     if (id == PUNDERWORKS_POWER_BOARDSTATUS_ID) { *sig = PUNDERWORKS_POWER_BOARDSTATUS_SIGNATURE; return true; }
+    if (id == PUNDERWORKS_AUDIO_STATUS_ID) { *sig = PUNDERWORKS_AUDIO_STATUS_SIGNATURE; return true; }
     return false;
   }
   if (id == PUNDERWORKS_POWER_COMMAND_ID) { *sig = PUNDERWORKS_POWER_COMMAND_SIGNATURE; return true; }
   if (id == PUNDERWORKS_POWER_GETBATTERYPRESET_ID) { *sig = PUNDERWORKS_POWER_GETBATTERYPRESET_SIGNATURE; return true; }
+  if (id == PUNDERWORKS_AUDIO_PLAY_ID) { *sig = PUNDERWORKS_AUDIO_PLAY_SIGNATURE; return true; }
+  if (id == PUNDERWORKS_AUDIO_CONTROL_ID) { *sig = PUNDERWORKS_AUDIO_CONTROL_SIGNATURE; return true; }
   return false;
 }
 
@@ -78,6 +87,9 @@ void onTransfer(CanardInstance *, CanardRxTransfer *t) {
   case PUNDERWORKS_POWER_GETBATTERYPRESET_ID:
     bad = punderworks_power_GetBatteryPresetResponse_decode(t, &w.presetRes);
     break;
+  case PUNDERWORKS_AUDIO_STATUS_ID: bad = punderworks_audio_Status_decode(t, &w.audioStatus); break;
+  case PUNDERWORKS_AUDIO_PLAY_ID: bad = punderworks_audio_PlayRequest_decode(t, &w.playReq); break;
+  case PUNDERWORKS_AUDIO_CONTROL_ID: bad = punderworks_audio_ControlRequest_decode(t, &w.controlReq); break;
   default: break;
   }
   w.decodeFailed = bad;
@@ -240,6 +252,97 @@ static bool acceptWrongSig(const CanardInstance *, uint64_t *sig, uint16_t id, C
   return true;
 }
 
+static size_t queued(Peer &p) {
+  size_t n = 0;
+  for (CanardTxQueueItem *i = p.ins.tx_queue; i; i = i->next) n++;
+  return n;
+}
+
+static void test_audio_ids() {
+  TEST_ASSERT_EQUAL_UINT16(238, PUNDERWORKS_AUDIO_PLAY_ID);
+  TEST_ASSERT_EQUAL_UINT16(239, PUNDERWORKS_AUDIO_CONTROL_ID);
+  TEST_ASSERT_EQUAL_UINT16(20720, PUNDERWORKS_AUDIO_STATUS_ID);
+}
+
+// audio.Status is broadcast at 1 Hz and on every change: it must stay a
+// single frame (7 bytes).
+static void test_audio_status_is_one_frame() {
+  TEST_ASSERT_EQUAL(7, PUNDERWORKS_AUDIO_STATUS_MAX_SIZE);
+  Wire w;
+  init(w);
+  punderworks_audio_Status msg;
+  msg.state = PUNDERWORKS_AUDIO_STATUS_STATE_PLAYING;
+  msg.muted = true;
+  msg.finished_reason = PUNDERWORKS_AUDIO_STATUS_REASON_ERROR;
+  msg.volume = 100;
+  msg.queued = 3;
+  msg.playing_node = 20;
+  msg.playing_token = 0xA5;
+  msg.finished_node = 61;
+  msg.finished_token = 0x5A;
+  uint8_t buf[PUNDERWORKS_AUDIO_STATUS_MAX_SIZE];
+  uint32_t len = punderworks_audio_Status_encode(&msg, buf);
+  TEST_ASSERT_EQUAL_UINT32(7, len);
+  uint8_t tid = 0;
+  canardBroadcast(&w.a.ins, PUNDERWORKS_AUDIO_STATUS_SIGNATURE, PUNDERWORKS_AUDIO_STATUS_ID, &tid,
+                  CANARD_TRANSFER_PRIORITY_MEDIUM, buf, (uint16_t)len);
+  TEST_ASSERT_EQUAL(1, queued(w.a));
+  w.deliver(w.a, 1000);
+  TEST_ASSERT_TRUE(w.got);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  const punderworks_audio_Status &o = w.audioStatus;
+  TEST_ASSERT_EQUAL_UINT8(PUNDERWORKS_AUDIO_STATUS_STATE_PLAYING, o.state);
+  TEST_ASSERT_TRUE(o.muted);
+  TEST_ASSERT_EQUAL_UINT8(PUNDERWORKS_AUDIO_STATUS_REASON_ERROR, o.finished_reason);
+  TEST_ASSERT_EQUAL_UINT8(100, o.volume);
+  TEST_ASSERT_EQUAL_UINT8(3, o.queued);
+  TEST_ASSERT_EQUAL_UINT8(20, o.playing_node);
+  TEST_ASSERT_EQUAL_UINT8(0xA5, o.playing_token);
+  TEST_ASSERT_EQUAL_UINT8(61, o.finished_node);
+  TEST_ASSERT_EQUAL_UINT8(0x5A, o.finished_token);
+}
+
+static void test_audio_play_request_carries_a_long_name() {
+  Wire w;
+  init(w);
+  const char *name = "scream/a-long-file-name-for-the-sd-card-test.mp3";  // 48 bytes
+  TEST_ASSERT_EQUAL(48, strlen(name));
+  punderworks_audio_PlayRequest req;
+  req.flags = PUNDERWORKS_AUDIO_PLAY_REQUEST_FLAG_QUEUE;
+  req.token = 9;
+  req.name.len = (uint8_t)strlen(name);
+  memcpy(req.name.data, name, req.name.len);
+  uint8_t buf[PUNDERWORKS_AUDIO_PLAY_REQUEST_MAX_SIZE];
+  uint32_t len = punderworks_audio_PlayRequest_encode(&req, buf);
+  uint8_t tid = 0;
+  canardRequestOrRespond(&w.a.ins, 10, PUNDERWORKS_AUDIO_PLAY_SIGNATURE, PUNDERWORKS_AUDIO_PLAY_ID, &tid,
+                         CANARD_TRANSFER_PRIORITY_MEDIUM, CanardRequest, buf, (uint16_t)len);
+  w.deliver(w.a, 1000);
+  TEST_ASSERT_TRUE(w.got);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  TEST_ASSERT_EQUAL_UINT8(PUNDERWORKS_AUDIO_PLAY_REQUEST_FLAG_QUEUE, w.playReq.flags);
+  TEST_ASSERT_EQUAL_UINT8(9, w.playReq.token);
+  TEST_ASSERT_EQUAL_UINT8(48, w.playReq.name.len);
+  TEST_ASSERT_EQUAL_MEMORY(name, w.playReq.name.data, 48);
+}
+
+static void test_audio_control_request() {
+  Wire w;
+  init(w);
+  punderworks_audio_ControlRequest req;
+  req.op = PUNDERWORKS_AUDIO_CONTROL_REQUEST_OP_SET_VOLUME;
+  req.value = 42;
+  uint8_t buf[PUNDERWORKS_AUDIO_CONTROL_REQUEST_MAX_SIZE];
+  uint32_t len = punderworks_audio_ControlRequest_encode(&req, buf);
+  uint8_t tid = 0;
+  canardRequestOrRespond(&w.a.ins, 10, PUNDERWORKS_AUDIO_CONTROL_SIGNATURE, PUNDERWORKS_AUDIO_CONTROL_ID, &tid,
+                         CANARD_TRANSFER_PRIORITY_MEDIUM, CanardRequest, buf, (uint16_t)len);
+  w.deliver(w.a, 1000);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  TEST_ASSERT_EQUAL_UINT8(PUNDERWORKS_AUDIO_CONTROL_REQUEST_OP_SET_VOLUME, w.controlReq.op);
+  TEST_ASSERT_EQUAL_UINT8(42, w.controlReq.value);
+}
+
 static void test_signature_mismatch_drops_multi_frame() {
   Wire w;
   init(w);
@@ -266,5 +369,9 @@ int main(int, char **) {
   RUN_TEST(test_command_request_and_response);
   RUN_TEST(test_battery_preset_multi_frame_response);
   RUN_TEST(test_signature_mismatch_drops_multi_frame);
+  RUN_TEST(test_audio_ids);
+  RUN_TEST(test_audio_status_is_one_frame);
+  RUN_TEST(test_audio_play_request_carries_a_long_name);
+  RUN_TEST(test_audio_control_request);
   return UNITY_END();
 }
