@@ -119,8 +119,35 @@ Amidala's set plus:
 - `test/test_dsdl` sends each PunderWorks type between two real libcanard instances, including the
   multi-frame GetBatteryPreset reply, and checks the frozen IDs and signatures in the generated
   headers.
-- After this lands, DroidPowerSense should point at this repo for its DSDL. That's a change in DPS's
-  repo, which I'll report to its session rather than make.
+- After this lands, DroidPowerSense takes its DSDL from this repo. See the next section.
+
+### How DroidPowerSense tracks the DSDL (recommendation)
+
+DPS is Rust and doesn't use the generated C code. Its signature test
+(`src/core/tests/dsdl_signatures.rs`) loads `../../dsdl` relative to the crate, next to standard
+types it keeps in `tests/fixtures/dsdl`. **Recommended: a checked-in copy, verified in CI against a
+pinned PunderCAN commit.** This is the pattern Amidala's generator already uses for upstream
+pins.
+
+1. DPS keeps `dsdl/punderworks/` as an exact copy of PunderCAN's `dsdl/punderworks/`: the whole
+   namespace, so the check is a plain directory diff.
+2. A one-line file, `dsdl/PUNDERCAN_COMMIT`, names the PunderCAN commit it was copied from.
+   `dsdl/README.md` says the folder is a copy and is never edited in DPS.
+3. A DPS CI job checks out PunderCAN at that commit and runs
+   `diff -r dsdl/punderworks <checkout>/dsdl/punderworks`, failing on any difference.
+4. To change a type, change it here first: new DSDL, register row, regenerated code. Then DPS bumps
+   the pin and copies the folder in one PR. Its signature test keeps checking its Rust constants
+   against the copy.
+
+Why not a git submodule:
+- `cargo test` from a plain clone would find no DSDL unless the clone was recursive.
+- Every DPS CI job would need `submodules: true`.
+- A dirty or detached submodule is easy to commit by accident.
+
+The copy keeps DPS self-contained and builds offline. The CI diff gives the same guarantee as a
+submodule: DPS can't drift from PunderCAN unnoticed.
+
+This is a DPS change, for the DPS session to make once PR 2 is merged.
 
 ## Node core (PR 3)
 
@@ -152,6 +179,8 @@ struct Subscription {
   uint64_t signature;
   void (*handler)(void *ctx, Node &node, CanardRxTransfer &t);
   void *ctx;
+  // The handler must decode `t` before it returns and never keep the pointer:
+  // libcanard frees a multi-frame transfer's buffers when the callback returns.
   // Optional: called from libcanard's accept callback; false drops the transfer.
   bool (*acceptFrom)(void *ctx, uint8_t sourceNodeId) = nullptr;
 };
