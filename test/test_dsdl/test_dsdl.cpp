@@ -9,7 +9,12 @@
 #include <punderworks.audio.Control.h>
 #include <punderworks.audio.Play.h>
 #include <punderworks.audio.Status.h>
+#include <punderworks.command.Text.h>
 #include <punderworks.power.BoardStatus.h>
+#include <punderworks.protocol.Safety.h>
+#include <punderworks.serial.Configure.h>
+#include <punderworks.serial.Credit.h>
+#include <punderworks.serial.Data.h>
 #include <punderworks.power.Command.h>
 #include <punderworks.power.Event.h>
 #include <punderworks.power.GetBatteryPreset.h>
@@ -44,6 +49,11 @@ struct Wire {
   punderworks_audio_Status audioStatus;
   punderworks_audio_PlayRequest playReq;
   punderworks_audio_ControlRequest controlReq;
+  punderworks_protocol_Safety safety;
+  punderworks_command_TextRequest textReq;
+  punderworks_serial_Data serialData;
+  punderworks_serial_Credit credit;
+  punderworks_serial_ConfigureRequest configureReq;
 
   // Moves every frame queued on `from` to the other peer.
   void deliver(Peer &from, uint64_t usec) {
@@ -61,12 +71,17 @@ bool accept(const CanardInstance *, uint64_t *sig, uint16_t id, CanardTransferTy
     if (id == PUNDERWORKS_POWER_EVENT_ID) { *sig = PUNDERWORKS_POWER_EVENT_SIGNATURE; return true; }
     if (id == PUNDERWORKS_POWER_BOARDSTATUS_ID) { *sig = PUNDERWORKS_POWER_BOARDSTATUS_SIGNATURE; return true; }
     if (id == PUNDERWORKS_AUDIO_STATUS_ID) { *sig = PUNDERWORKS_AUDIO_STATUS_SIGNATURE; return true; }
+    if (id == PUNDERWORKS_PROTOCOL_SAFETY_ID) { *sig = PUNDERWORKS_PROTOCOL_SAFETY_SIGNATURE; return true; }
+    if (id == PUNDERWORKS_SERIAL_DATA_ID) { *sig = PUNDERWORKS_SERIAL_DATA_SIGNATURE; return true; }
+    if (id == PUNDERWORKS_SERIAL_CREDIT_ID) { *sig = PUNDERWORKS_SERIAL_CREDIT_SIGNATURE; return true; }
     return false;
   }
   if (id == PUNDERWORKS_POWER_COMMAND_ID) { *sig = PUNDERWORKS_POWER_COMMAND_SIGNATURE; return true; }
   if (id == PUNDERWORKS_POWER_GETBATTERYPRESET_ID) { *sig = PUNDERWORKS_POWER_GETBATTERYPRESET_SIGNATURE; return true; }
   if (id == PUNDERWORKS_AUDIO_PLAY_ID) { *sig = PUNDERWORKS_AUDIO_PLAY_SIGNATURE; return true; }
   if (id == PUNDERWORKS_AUDIO_CONTROL_ID) { *sig = PUNDERWORKS_AUDIO_CONTROL_SIGNATURE; return true; }
+  if (id == PUNDERWORKS_COMMAND_TEXT_ID) { *sig = PUNDERWORKS_COMMAND_TEXT_SIGNATURE; return true; }
+  if (id == PUNDERWORKS_SERIAL_CONFIGURE_ID) { *sig = PUNDERWORKS_SERIAL_CONFIGURE_SIGNATURE; return true; }
   return false;
 }
 
@@ -90,6 +105,11 @@ void onTransfer(CanardInstance *, CanardRxTransfer *t) {
   case PUNDERWORKS_AUDIO_STATUS_ID: bad = punderworks_audio_Status_decode(t, &w.audioStatus); break;
   case PUNDERWORKS_AUDIO_PLAY_ID: bad = punderworks_audio_PlayRequest_decode(t, &w.playReq); break;
   case PUNDERWORKS_AUDIO_CONTROL_ID: bad = punderworks_audio_ControlRequest_decode(t, &w.controlReq); break;
+  case PUNDERWORKS_PROTOCOL_SAFETY_ID: bad = punderworks_protocol_Safety_decode(t, &w.safety); break;
+  case PUNDERWORKS_COMMAND_TEXT_ID: bad = punderworks_command_TextRequest_decode(t, &w.textReq); break;
+  case PUNDERWORKS_SERIAL_DATA_ID: bad = punderworks_serial_Data_decode(t, &w.serialData); break;
+  case PUNDERWORKS_SERIAL_CREDIT_ID: bad = punderworks_serial_Credit_decode(t, &w.credit); break;
+  case PUNDERWORKS_SERIAL_CONFIGURE_ID: bad = punderworks_serial_ConfigureRequest_decode(t, &w.configureReq); break;
   default: break;
   }
   w.decodeFailed = bad;
@@ -343,6 +363,106 @@ static void test_audio_control_request() {
   TEST_ASSERT_EQUAL_UINT8(42, w.controlReq.value);
 }
 
+static void test_protocol_command_serial_ids() {
+  TEST_ASSERT_EQUAL_UINT16(20620, PUNDERWORKS_PROTOCOL_SAFETY_ID);
+  TEST_ASSERT_EQUAL_UINT16(232, PUNDERWORKS_COMMAND_TEXT_ID);
+  TEST_ASSERT_EQUAL_UINT16(20640, PUNDERWORKS_SERIAL_DATA_ID);
+  TEST_ASSERT_EQUAL_UINT16(20641, PUNDERWORKS_SERIAL_CREDIT_ID);
+  TEST_ASSERT_EQUAL_UINT16(228, PUNDERWORKS_SERIAL_CONFIGURE_ID);
+}
+
+// Safety goes out 10 times a second: it must stay one frame.
+static void test_safety_is_one_frame() {
+  TEST_ASSERT_EQUAL(4, PUNDERWORKS_PROTOCOL_SAFETY_MAX_SIZE);
+  Wire w;
+  init(w);
+  punderworks_protocol_Safety msg;
+  msg.stopped = PUNDERWORKS_PROTOCOL_SAFETY_GROUP_DRIVE | PUNDERWORKS_PROTOCOL_SAFETY_GROUP_BODY;
+  msg.reason = PUNDERWORKS_PROTOCOL_SAFETY_REASON_REMOTE_LOST;
+  msg.timeout_ms = 500;
+  uint8_t buf[PUNDERWORKS_PROTOCOL_SAFETY_MAX_SIZE];
+  uint32_t len = punderworks_protocol_Safety_encode(&msg, buf);
+  uint8_t tid = 0;
+  canardBroadcast(&w.a.ins, PUNDERWORKS_PROTOCOL_SAFETY_SIGNATURE, PUNDERWORKS_PROTOCOL_SAFETY_ID, &tid,
+                  CANARD_TRANSFER_PRIORITY_HIGHEST, buf, (uint16_t)len);
+  TEST_ASSERT_EQUAL(1, queued(w.a));
+  w.deliver(w.a, 1000);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  TEST_ASSERT_EQUAL_UINT8(5, w.safety.stopped);
+  TEST_ASSERT_EQUAL_UINT8(PUNDERWORKS_PROTOCOL_SAFETY_REASON_REMOTE_LOST, w.safety.reason);
+  TEST_ASSERT_EQUAL_UINT16(500, w.safety.timeout_ms);
+  TEST_ASSERT_EQUAL_UINT8(0, w.last.priority);
+}
+
+static void test_text_command_request() {
+  Wire w;
+  init(w);
+  const char *cmd = "BD:TOPARMPCT50";
+  punderworks_command_TextRequest req;
+  req.text.len = (uint8_t)strlen(cmd);
+  memcpy(req.text.data, cmd, req.text.len);
+  uint8_t buf[PUNDERWORKS_COMMAND_TEXT_REQUEST_MAX_SIZE];
+  uint32_t len = punderworks_command_TextRequest_encode(&req, buf);
+  TEST_ASSERT_EQUAL_UINT32(14, len);  // tail array: no length byte
+  uint8_t tid = 0;
+  canardRequestOrRespond(&w.a.ins, 10, PUNDERWORKS_COMMAND_TEXT_SIGNATURE, PUNDERWORKS_COMMAND_TEXT_ID, &tid,
+                         CANARD_TRANSFER_PRIORITY_MEDIUM, CanardRequest, buf, (uint16_t)len);
+  TEST_ASSERT_EQUAL(3, queued(w.a));  // 14 bytes + CRC in 3 frames, as the design says
+  w.deliver(w.a, 1000);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  TEST_ASSERT_EQUAL_UINT8(14, w.textReq.text.len);
+  TEST_ASSERT_EQUAL_MEMORY(cmd, w.textReq.text.data, 14);
+}
+
+static void test_serial_data_credit_and_configure() {
+  Wire w;
+  init(w);
+  punderworks_serial_Data d;
+  d.peer = 10;
+  d.port = 0;
+  d.seq = 255;
+  d.data.len = 64;
+  for (int i = 0; i < 64; i++) d.data.data[i] = (uint8_t)(i ^ 0x5A);
+  uint8_t buf[PUNDERWORKS_SERIAL_DATA_MAX_SIZE];
+  uint32_t len = punderworks_serial_Data_encode(&d, buf);
+  uint8_t tid = 0;
+  canardBroadcast(&w.a.ins, PUNDERWORKS_SERIAL_DATA_SIGNATURE, PUNDERWORKS_SERIAL_DATA_ID, &tid,
+                  CANARD_TRANSFER_PRIORITY_MEDIUM, buf, (uint16_t)len);
+  w.deliver(w.a, 1000);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  TEST_ASSERT_EQUAL_UINT8(255, w.serialData.seq);
+  TEST_ASSERT_EQUAL_UINT8(64, w.serialData.data.len);
+  TEST_ASSERT_EQUAL_MEMORY(d.data.data, w.serialData.data.data, 64);
+
+  punderworks_serial_Credit c;
+  c.peer = 10;
+  c.port = 1;
+  c.next_seq = 7;
+  c.window = 1024;
+  uint8_t cbuf[PUNDERWORKS_SERIAL_CREDIT_MAX_SIZE];
+  len = punderworks_serial_Credit_encode(&c, cbuf);
+  canardBroadcast(&w.a.ins, PUNDERWORKS_SERIAL_CREDIT_SIGNATURE, PUNDERWORKS_SERIAL_CREDIT_ID, &tid,
+                  CANARD_TRANSFER_PRIORITY_MEDIUM, cbuf, (uint16_t)len);
+  TEST_ASSERT_EQUAL(1, queued(w.a));
+  w.deliver(w.a, 2000);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  TEST_ASSERT_EQUAL_UINT8(7, w.credit.next_seq);
+  TEST_ASSERT_EQUAL_UINT16(1024, w.credit.window);
+
+  punderworks_serial_ConfigureRequest cfg;
+  cfg.port = 0;
+  cfg.baud = 115200;
+  cfg.format = PUNDERWORKS_SERIAL_CONFIGURE_REQUEST_FORMAT_8E1;
+  uint8_t qbuf[PUNDERWORKS_SERIAL_CONFIGURE_REQUEST_MAX_SIZE];
+  len = punderworks_serial_ConfigureRequest_encode(&cfg, qbuf);
+  canardRequestOrRespond(&w.a.ins, 10, PUNDERWORKS_SERIAL_CONFIGURE_SIGNATURE, PUNDERWORKS_SERIAL_CONFIGURE_ID,
+                         &tid, CANARD_TRANSFER_PRIORITY_LOW, CanardRequest, qbuf, (uint16_t)len);
+  w.deliver(w.a, 3000);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  TEST_ASSERT_EQUAL_UINT32(115200, w.configureReq.baud);
+  TEST_ASSERT_EQUAL_UINT8(PUNDERWORKS_SERIAL_CONFIGURE_REQUEST_FORMAT_8E1, w.configureReq.format);
+}
+
 static void test_signature_mismatch_drops_multi_frame() {
   Wire w;
   init(w);
@@ -373,5 +493,9 @@ int main(int, char **) {
   RUN_TEST(test_audio_status_is_one_frame);
   RUN_TEST(test_audio_play_request_carries_a_long_name);
   RUN_TEST(test_audio_control_request);
+  RUN_TEST(test_protocol_command_serial_ids);
+  RUN_TEST(test_safety_is_one_frame);
+  RUN_TEST(test_text_command_request);
+  RUN_TEST(test_serial_data_credit_and_configure);
   return UNITY_END();
 }

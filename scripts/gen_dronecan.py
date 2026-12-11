@@ -65,6 +65,12 @@ TYPES = [
     "punderworks.audio.Play",
     "punderworks.audio.Control",
     "punderworks.audio.Status",
+    # Safety stop, text commands, serial bridging
+    "punderworks.protocol.Safety",
+    "punderworks.command.Text",
+    "punderworks.serial.Data",
+    "punderworks.serial.Credit",
+    "punderworks.serial.Configure",
 ]
 
 LIBCANARD_FILES = ["canard.c", "canard.h", "canard_internals.h"]

@@ -34,6 +34,11 @@ A family that fills its block gets a second block from the reserved ranges, reco
 | 238 | Service | `punderworks.audio.Play` | `0xB06E55E88BB7A66A` | Amidala v2.0 |
 | 239 | Service | `punderworks.audio.Control` | `0x6CE173E7B4A83053` | Amidala v2.0 |
 | 20720 | Message | `punderworks.audio.Status` | `0x5A782DB617B8875E` | Amidala v2.0 |
+| 20620 | Message | `punderworks.protocol.Safety` | `0xF720969DBB10C336` | PunderCAN v0.3 |
+| 232 | Service | `punderworks.command.Text` | `0x8A44332CDE1B1050` | PunderCAN v0.3 |
+| 20640 | Message | `punderworks.serial.Data` | `0x153BB66E14A5A226` | PunderCAN v0.3 |
+| 20641 | Message | `punderworks.serial.Credit` | `0x7C83E040E66E3D92` | PunderCAN v0.3 |
+| 228 | Service | `punderworks.serial.Configure` | `0xB50B1A20DAA6CC1B` | PunderCAN v0.3 |
 
 These four are frozen: DroidPowerSense boards using them are already built.
 

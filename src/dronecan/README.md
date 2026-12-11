@@ -31,6 +31,11 @@ Types (plus the types they contain):
 - `punderworks.audio.Play`
 - `punderworks.audio.Control`
 - `punderworks.audio.Status`
+- `punderworks.protocol.Safety`
+- `punderworks.command.Text`
+- `punderworks.serial.Data`
+- `punderworks.serial.Credit`
+- `punderworks.serial.Configure`
 
 Licences: libcanard and the DSDL definitions are MIT (`LICENSE-libcanard`,
 `LICENSE-DSDL`). The generator is (L)GPLv3, but its output is MIT under the
