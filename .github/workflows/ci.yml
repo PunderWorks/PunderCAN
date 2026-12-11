@@ -146,8 +146,14 @@ jobs:
         run: |
           pio ci examples/esp32_node --lib . --board "${{ matrix.board }}" \
             -O "platform=$PLATFORM" -O "framework=arduino" -O "build_flags=-Wall -Wextra" \
+            --keep-build-dir --build-dir "$RUNNER_TEMP/esp32-build" \
             2>&1 | tee build.log
           exit "${PIPESTATUS[0]}"
+
+      # The image must carry exactly one app descriptor: the linker kept it,
+      # and the scanner's own code didn't plant a second magic.
+      - name: Check the app descriptor
+        run: python3 scripts/count_descriptors.py "$RUNNER_TEMP/esp32-build/.pio/build/${{ matrix.board }}/firmware.bin" --expect 1
 
       - name: Fail on PunderCAN warnings
         run: |

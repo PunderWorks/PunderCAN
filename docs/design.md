@@ -753,8 +753,9 @@ Little-endian, 8-byte aligned, 80 bytes:
   minor in V2's range).
 - When the board is a node, its `Identity` is built from the descriptor (name, software version,
   VCS commit), so GetNodeInfo and the image can't disagree, and the reference keeps the linker
-  from dropping the descriptor. A sketch that isn't a node references it some other way (the
-  macro can take care of it).
+  from dropping the descriptor. A sketch that isn't a node must read it some other way, e.g. to
+  print its version: `--gc-sections` drops an unread descriptor, and the `retain` attribute
+  isn't honoured by every toolchain (the ESP32-S3's ignores it).
 - Readers scan the whole image at 4-byte steps for the magic (the struct is 8-byte aligned in
   memory, but an ESP32 image file only keeps segments 4-byte aligned), then check `layout` and that
   `board` is NUL-terminated. The scanner holds the magic bit-inverted, so code that scans for
@@ -763,6 +764,11 @@ Little-endian, 8-byte aligned, 80 bytes:
 - ESP-IDF has its own `esp_app_desc_t`, which carries a version string but no hardware range and
   doesn't exist on the STM32; ours is one format for every board. ESP-IDF's own image integrity
   check (checksum and SHA-256) stays in force on top.
+
+Implemented (`src/punder_can/app_descriptor.h`): `AppDescriptor`, `PUNDERCAN_APP_DESCRIPTOR`,
+`appDescriptorValid`, `AppDescriptorScanner` (an 80-byte ring, constant stack, every aligned
+start checked) and `identityFrom()`. `scripts/count_descriptors.py` does the same scan on an image
+file; CI runs it on the ESP32 example's `firmware.bin` and requires exactly one.
 
 ### Rollback
 
@@ -817,8 +823,27 @@ Amidala's side of this: it must stay on the bus, sending NodeStatus, for at leas
 an update, so its CAN needs an enable of its own, not only the DPS setting. Its UI blocks its own
 OTA and restart until the target confirms or 60 s pass.
 
-DPS implements the same updatee in Rust (esp-hal); the DPS session confirms what its OTA and
-rollback support looks like before its PR.
+**Erase before reading.** A flash sector erase stalls the CPU for tens of ms, longer than a whole
+`file.Read` response takes to arrive (about 6 ms), so an erase with a read in flight can overrun
+the controller's receive buffer. An updatee erases the space a read will fill before it sends the
+read, never during one. On ESP32 Arduino boards, `Esp32OtaSink::begin(size)` passes the size to
+`esp_ota_begin`, which erases the whole region before the first read.
+
+**DPS** (Rust, esp-hal, ESP32-C5; its `docs/firmware-update-over-can.md`) implements the same
+updatee:
+
+- Its own ESP-IDF bootloader with rollback on, and a new 4 MB partition table with two OTA slots
+  of 1984 KiB (one USB reflash per board).
+- `esp-bootloader-esp-idf`'s `OtaUpdater` writes and selects the slot and sets the OTA state. It
+  doesn't validate an image, so DPS checks the ESP image format (segment checksum and SHA-256)
+  itself before selecting.
+- Rollback-on is a build-time fact (a committed bootloader), checked at build time.
+- No ESP-IDF NVS: the marker lives in its own reserved flash sector (0xB000) with a magic and a
+  CRC.
+- The descriptor is a `#[used]`, `#[repr(C, align(8))]` static in `.flash.appdesc.punderworks`,
+  which lands at image offset 0x120; its identity is built from it.
+- DPS refuses with `ERROR_INVALID_MODE` unless idle (under 2 A for 5 s) and with the load on.
+- Its image is about 206 KB.
 
 ### Interfaces
 
@@ -849,7 +874,11 @@ Only Amidala serves images; the STM32 bridge never does.
 
 ### Code PRs
 
-6. App descriptor (struct, macro, scanner) and the file server over `ImageSource`.
+6. App descriptor (struct, macro, scanner) and the file server over `ImageSource`. *Done:*
+   `FileServer` (`src/punder_can/file_server.h`) answers GetInfo and Read for the staged image's
+   path, `NOT_FOUND` for any other, and `IO_ERROR` (never a short read, which would mean EOF)
+   when the source fails. Its stats carry the latest read's client, offset and time for the
+   updater.
 7. Updatee: the state machine over `FirmwareSink`, NodeStatus mode, abort paths, the update
    marker and confirm rules, and `Esp32OtaSink` with its rollback check. Tested natively with a memory sink and SimBus, including every
    abort path; CI compiles the ESP32 sink.

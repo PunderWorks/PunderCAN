@@ -9,6 +9,8 @@
 
 #include <canard.h>
 
+#include "punder_can/app_descriptor.h"
+
 namespace punder_can {
 
 class Node;
@@ -37,6 +39,21 @@ struct Identity {
   uint8_t hwMinor = 0;
   uint8_t uniqueId[16] = {0};   // eFuse MAC, STM32 UID, ... zero-padded
 };
+
+// This image's identity from its app descriptor (app_descriptor.h), so
+// GetNodeInfo and the image can't disagree. `d` must outlive the node (it's
+// the image's own descriptor, a static): the name points into it. The
+// hardware minor is the board's own; set uniqueId separately.
+inline Identity identityFrom(const AppDescriptor &d, uint8_t hwMinor) {
+  Identity id;
+  id.name = d.board;
+  id.swMajor = d.swMajor;
+  id.swMinor = d.swMinor;
+  id.vcsCommit = d.vcsCommit;
+  id.hwMajor = d.hwMajor;
+  id.hwMinor = hwMinor;
+  return id;
+}
 
 // ---- Receiving ---------------------------------------------------------------
 
