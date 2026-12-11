@@ -61,6 +61,10 @@ TYPES = [
     "punderworks.power.BoardStatus",
     "punderworks.power.Command",
     "punderworks.power.GetBatteryPreset",
+    # Audio (Amidala)
+    "punderworks.audio.Play",
+    "punderworks.audio.Control",
+    "punderworks.audio.Status",
 ]
 
 LIBCANARD_FILES = ["canard.c", "canard.h", "canard_internals.h"]

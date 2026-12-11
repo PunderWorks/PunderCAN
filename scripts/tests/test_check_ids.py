@@ -62,7 +62,16 @@ class ParseTest(unittest.TestCase):
         with open(c.REGISTER) as f:
             blocks, assigned = c.parse_register(f.read())
         self.assertIn("punderworks.power", blocks)
-        self.assertEqual(len(assigned), 4)
+        # The frozen DroidPowerSense types are there, unchanged; rows for new
+        # types come and go with their PRs.
+        frozen = {
+            (20600, "punderworks.power.Event", 0x50A52C45A5503BD1),
+            (20601, "punderworks.power.BoardStatus", 0x1B0A60DB071677B7),
+            (220, "punderworks.power.Command", 0x53372AA63BFFA665),
+            (221, "punderworks.power.GetBatteryPreset", 0xEED447E0DF4DCAB3),
+        }
+        rows = {(i, name, sig) for i, _, name, sig in assigned}
+        self.assertTrue(frozen <= rows, frozen - rows)
 
 
 class CheckTest(unittest.TestCase):

@@ -28,6 +28,9 @@ Types (plus the types they contain):
 - `punderworks.power.BoardStatus`
 - `punderworks.power.Command`
 - `punderworks.power.GetBatteryPreset`
+- `punderworks.audio.Play`
+- `punderworks.audio.Control`
+- `punderworks.audio.Status`
 
 Licences: libcanard and the DSDL definitions are MIT (`LICENSE-libcanard`,
 `LICENSE-DSDL`). The generator is (L)GPLv3, but its output is MIT under the

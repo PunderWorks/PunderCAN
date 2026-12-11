@@ -18,7 +18,8 @@ share a bus with third-party DroneCAN gear.
 | Text commands | `punderworks.command` | 20660–20679 | 232–233 |
 | Body controller | `punderworks.body` | 20680–20699 | 234–235 |
 | Wireless (WirelessCAN) | `punderworks.wireless` | 20700–20719 | 236–237 |
-| Reserved for new families | | 20720–20789, 20800–20999 | 200–209, 238–239, 243–255 |
+| Audio (Amidala) | `punderworks.audio` | 20720–20739 | 238–239 |
+| Reserved for new families | | 20740–20789, 20800–20999 | 200–209, 243–255 |
 
 A family that fills its block gets a second block from the reserved ranges, recorded here.
 
@@ -30,6 +31,9 @@ A family that fills its block gets a second block from the reserved ranges, reco
 | 20601 | Message | `punderworks.power.BoardStatus` | `0x1B0A60DB071677B7` | DroidPowerSense v1 |
 | 220 | Service | `punderworks.power.Command` | `0x53372AA63BFFA665` | DroidPowerSense v1 |
 | 221 | Service | `punderworks.power.GetBatteryPreset` | `0xEED447E0DF4DCAB3` | DroidPowerSense v1 |
+| 238 | Service | `punderworks.audio.Play` | `0xB06E55E88BB7A66A` | Amidala v2.0 |
+| 239 | Service | `punderworks.audio.Control` | `0x6CE173E7B4A83053` | Amidala v2.0 |
+| 20720 | Message | `punderworks.audio.Status` | `0x5A782DB617B8875E` | Amidala v2.0 |
 
 These four are frozen: DroidPowerSense boards using them are already built.
 
