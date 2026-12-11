@@ -7,13 +7,13 @@ CAN bus needs to agree on, so no board repo keeps its own copy of the protocol.
 
 ## Status
 
-**Early.** The DSDL, the generated code and the node core are here; the ESP32 adapter is next. The design is in
+**Early.** The DSDL, the generated code, the node core and the ESP32 adapter are here. The design is in
 [docs/design.md](docs/design.md), and the work lands as separate PRs:
 
 1. Skeleton: library manifest, native tests, CI *(done)*
 2. DSDL and generated code: the `punderworks.*` types move here from DroidPowerSense *(done)*
-3. Node core: NodeStatus, GetNodeInfo, a node table, a request client, subscription routing *(this)*
-4. ESP32 TWAI adapter with bus stats and the standard bit timing
+3. Node core: NodeStatus, GetNodeInfo, a node table, a request client, subscription routing *(done)*
+4. ESP32 TWAI adapter with bus stats and the standard bit timing *(this)*
 5. Later: firmware update over CAN, serial bridging, text commands, safety stop
 
 ## The PunderWorks CAN bus
@@ -49,9 +49,11 @@ lib_deps =
 A board builds one node, hands it every received frame, and ticks it from its loop:
 
 ```cpp
+#include <punder_can/esp32/esp32_twai_bus.h>
 #include <punder_can/static_node.h>
 #include <punderworks.power.Event.h>
 
+punder_can::Esp32TwaiBus bus;
 punder_can::SmallNode node;   // or AmidalaNode; all storage inside, no heap
 
 void onEvent(void *, punder_can::Node &, const CanardRxTransfer &t) {
@@ -69,15 +71,25 @@ void setup() {
   s.signature = PUNDERWORKS_POWER_EVENT_SIGNATURE;
   s.handler = onEvent;
   node.subscribe(s);
-  node.start(20, &bus, millis());   // bus: the board's CAN adapter (a CanBus that can also receive)
+  punder_can::Esp32TwaiConfig cfg;   // 1 Mbit/s, 80 % sample point
+  cfg.txPin = 5;
+  cfg.rxPin = 4;
+  bus.begin(cfg);
+  node.start(20, &bus, millis());
 }
 
 void loop() {
+  uint32_t now = millis();
+  bus.service(now);                   // stats, bus-off recovery
   CanardCANFrame f;
-  while (bus.receive(&f)) node.onFrame(f, millis());
-  node.tick(millis());
+  while (bus.receive(&f)) node.onFrame(f, now);
+  node.tick(now);
 }
 ```
+
+`bus` is `punder_can::Esp32TwaiBus` (`<punder_can/esp32/esp32_twai_bus.h>`) on the ESP32-S3 and
+C3; [examples/esp32_node](examples/esp32_node) is a complete sketch. Other MCUs implement
+`CanBus` themselves and can reuse `BusMonitor` for stats and bus-off handling.
 
 The node keeps a table of the other nodes (`find`, `findByName`, `NodeListener` events) and makes
 requests with `node.client().call(...)`. The design, including what each part guarantees, is in
@@ -99,6 +111,9 @@ pio test -e native
 
 # The same with a coverage report in coverage/ (CI fails below 80 % of lines)
 scripts/coverage.sh --fail-under 80
+
+# Flash and RAM of a SmallNode on a Cortex-M0+ (the STM32 bridge)
+scripts/size_m0.sh
 ```
 
 ### Adding or changing a type

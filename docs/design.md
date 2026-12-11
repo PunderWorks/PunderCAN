@@ -514,25 +514,42 @@ nano). The image was a minimal `main` with a `SmallNode`, start, onFrame and tic
 
 The `SmallNode` object is 2,216 B of RAM, of which 1,024 B is the pool, so it sits within budget.
 GetNodeInfo answers and replies use a stack-allocated `uavcan_protocol_GetNodeInfoResponse` of
-about 380 B: size the bridge's stack for it. The CI size job comes with PR 4, which also adds the
-cross-compile environments.
+about 380 B: size the bridge's stack for it. `scripts/size_m0.sh` measures this, and CI's
+"Cortex-M0+ Size Report" job prints it on every PR (report only).
 
 ## ESP32 TWAI adapter (PR 4)
 
-`punder_can::Esp32TwaiBus : CanBus`, built from Amidala's `TwaiCanBus` (legacy `driver/twai.h`,
-present in IDF 5.5), plus:
+Implemented. Two parts, so the logic is tested natively and the adapter stays thin:
 
-- **Explicit timing.** A `twai_timing_config_t` from PunderCAN, not `TWAI_TIMING_CONFIG_1MBITS()`.
-  That macro differs between chips and IDF versions: 75 % on the S3 and C3, 80 % on chips that
-  clock TWAI from the crystal.
-- **Pins, queue lengths and acceptance filter** passed in, with an extended-frames-only default.
-- **Stats:** TX and RX frames, TX failures (queue full), RX overruns and drops (from
-  `twai_get_status_info`), TEC and REC, error-passive and bus-off counts, recoveries, and the last
-  bus-off time.
-- **Bus-off recovery** as today.
+- **`BusMonitor`** (`src/punder_can/bus_monitor.h`), hardware-agnostic. It takes a
+  `ControllerStatus` reading (state, TEC, REC and the controller's cumulative counters), keeps
+  `BusStats`, and says what to do: start bus-off recovery once per bus-off, then restart the
+  controller when recovery leaves it stopped, asking again on every reading until it runs. It also
+  counts error-passive entries, bus-offs, recoveries and the last bus-off time. `canardFrameFrom`
+  converts a received frame and rejects what DroneCAN never uses: 11-bit IDs, remote frames, more
+  than 8 bytes. The STM32 FDCAN adapter can reuse both.
+- **`Esp32TwaiBus : CanBus`** (`src/punder_can/esp32/`), built from Amidala's `TwaiCanBus` on the
+  legacy `driver/twai.h` (present in IDF 5.5). `begin(Esp32TwaiConfig)` / `end()`, non-blocking
+  `send` and `receive`, and `service(nowMs)` every loop, which reads `twai_get_status_info` into
+  the monitor and carries out its action. Compiled only when `ESP_PLATFORM` is defined, and left
+  out of coverage.
 
-CI compiles it for `esp32s3` and `esp32c3` against pioarduino 55.03.39, pinned by exact release
-URL.
+Decisions:
+
+- **Explicit timing.** `punderworksTiming()`, not `TWAI_TIMING_CONFIG_1MBITS()`. That macro differs
+  between chips and IDF versions: 75 % on the S3 and C3, 80 % on chips that clock TWAI from the
+  crystal.
+- **Pins, queue lengths (TX 32, RX 64), timing and acceptance filter** are in the config. The
+  filter defaults to accept-all, not extended-only as first planned: the SJA1000-style filter
+  can't select on the IDE bit (an 11-bit frame's ID bits overlap a 29-bit frame's), so
+  standard-ID and remote frames are dropped in software and counted as `rxIgnored`.
+- **Stats:** `txFrames`, `txRefused` (queue full or not running), `rxFrames`, `rxIgnored`, the
+  controller's `txFailed`, `rxMissed`, `rxOverrun`, `arbLost` and `busErrors`, TEC and REC,
+  `errorPassive`, `busOff`, `recoveries` and `lastBusOffMs`.
+
+CI builds `examples/esp32_node` for `esp32-s3-devkitc-1` and `esp32-c3-devkitm-1` against
+pioarduino 55.03.39, pinned by exact release URL, with `-Wall -Wextra`. It fails on any warning
+from PunderCAN or the example; the framework's own headers warn under `-Wextra`, so not `-Werror`.
 
 ## Bit timing
 
@@ -677,3 +694,4 @@ order anything. Urgency comes from the priority field. Safety stop goes at prior
 | License: MIT, like libcanard and the DroneCAN DSDL | Decided |
 | Standard bit timing: 1 Mbit/s, 80 % sample point | Decided |
 | Vendor ID blocks ([`docs/ids.md`](ids.md)) | Decided |
+| ESP32 adapter accepts all frames in hardware and drops 11-bit and remote frames in software | Decided (the filter can't select on IDE) |

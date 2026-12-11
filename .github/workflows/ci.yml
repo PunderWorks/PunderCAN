@@ -108,12 +108,78 @@ jobs:
       - name: Check IDs and signatures against docs/ids.md
         run: python3 scripts/check_ids.py --cache "$RUNNER_TEMP/dronecan-gen"
 
+  # ── ESP32 compile check ───────────────────────────────────────────────────
+  # Builds examples/esp32_node, with the TWAI adapter, for both ESP32 chips on
+  # the bus. The platform is pinned by exact release URL (an unpinned
+  # platform shares one cache slot). The framework's own headers warn under
+  # -Wextra, so not -Werror: fail on any warning from outside the platform's
+  # packages, i.e. from PunderCAN or the example.
+  esp32:
+    name: ESP32 Build (${{ matrix.board }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [esp32-s3-devkitc-1, esp32-c3-devkitm-1]
+    env:
+      PLATFORM: https://github.com/pioarduino/platform-espressif32/releases/download/55.03.39/platform-espressif32.zip
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio
+          key: ${{ runner.os }}-pio-esp32-55.03.39-${{ matrix.board }}
+
+      - name: Install PlatformIO Core
+        run: pip install --upgrade platformio
+
+      - name: Build examples/esp32_node
+        run: |
+          pio ci examples/esp32_node --lib . --board "${{ matrix.board }}" \
+            -O "platform=$PLATFORM" -O "framework=arduino" -O "build_flags=-Wall -Wextra" \
+            2>&1 | tee build.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Fail on PunderCAN warnings
+        run: |
+          if grep -E "warning:" build.log | grep -vE "/\.platformio/packages/"; then
+            echo "::error::PunderCAN or the example compiles with warnings."
+            exit 1
+          fi
+
+  # ── STM32 (Cortex-M0+) size report ────────────────────────────────────────
+  # How much flash and RAM a SmallNode costs on the bridge's MCU. Reports
+  # only; read it when a change might grow the core.
+  size:
+    name: Cortex-M0+ Size Report
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the ARM toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+
+      - name: Build and report
+        run: |
+          scripts/size_m0.sh | tee size.txt
+          { echo '### SmallNode on Cortex-M0+'; echo '```'; cat size.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   # ── The only required check on main ───────────────────────────────────────
   # Add every new job to `needs`, or it won't block merges.
   ci-result:
     name: CI Result
     if: always()
-    needs: [test, dsdl]
+    needs: [test, dsdl, esp32, size]
     runs-on: ubuntu-latest
 
     steps:
