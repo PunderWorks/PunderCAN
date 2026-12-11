@@ -641,41 +641,172 @@ Arbitration only compares type IDs between frames of the same priority, so these
 order anything. Urgency comes from the priority field. Safety stop goes at priority 8, or lower
 (more urgent) if you want it to beat DPS events.
 
+## Firmware update (designed; code in PRs 6–8)
+
+The standard DroneCAN v0 flow, with Amidala as the only file server. The design is split so
+every decision is in hardware-agnostic code, tested natively; the ESP32 OTA calls sit in a thin
+adapter.
+
+### Roles
+
+| Role | Who | What it does |
+|---|---|---|
+| **Server** | Amidala | Answers `file.GetInfo` and `file.Read` for one staged image, through `ImageSource` |
+| **Updater** | Amidala | Checks the image against the target, sends `file.BeginFirmwareUpdate`, tracks progress, verifies the result |
+| **Updatee** | ESP32 boards (body controller, WirelessCAN); DPS in Rust | Pulls the image with `file.Read`, writes its inactive OTA slot, checks it, restarts, confirms or rolls back |
+
+The STM32 bridge needs its own CAN bootloader (later, separate design). Devices behind a bridge
+are never flashed over CAN. Amidala itself is updated over Wi-Fi, never over CAN.
+
+### The flow
+
+1. **Upload.** The user uploads an image in Amidala's browser UI. Amidala stages it (PSRAM, most
+   likely) and reads its [app descriptor](#app-descriptor). An image without exactly one valid
+   descriptor is refused. Daughter-board images reach Amidala only this way; Amidala releases
+   bundle none.
+2. **Match.** Amidala lists the online nodes whose GetNodeInfo `name` equals the descriptor's
+   board name and whose hardware version is within its range, with their current and the new
+   version. The user picks the target and confirms.
+3. **Begin.** Amidala sends `file.BeginFirmwareUpdate` (`source_node_id` 0, i.e. itself, and the
+   image path) as a single try: retries stay off for writes. The target answers at once:
+   - `ERROR_OK`: it accepted, and sets NodeStatus mode `SOFTWARE_UPDATE`;
+   - `ERROR_INVALID_MODE`: the board says it isn't safe now (it is moving something, say). The
+     board decides through a callback; Amidala shows the message;
+   - `ERROR_IN_PROGRESS`: an update is already running.
+4. **Transfer.** The target calls `file.GetInfo`, checks the size fits its slot, then calls
+   `file.Read` from offset 0 up, one request in flight, until a response carries fewer than 256
+   bytes. Reads are idempotent, so each has 3 tries with a 500 ms timeout. Any error, a size
+   mismatch, or a read that fails all its tries aborts the update. Amidala shows progress from the
+   offsets it serves.
+5. **Check and switch.** As the data streams in, the target scans it for the app descriptor (see
+   below). After the last byte it requires: exactly one descriptor, its own board name, its own
+   hardware version in range, and the platform's own image check (ESP-IDF's checksum and SHA-256
+   in `esp_ota_end`). Only then does it select the new slot, wait about 100 ms so its last
+   NodeStatus goes out, and restart.
+6. **Confirm or roll back.** The new image boots unconfirmed (see [Rollback](#rollback)).
+7. **Verify.** Amidala watches for the target to restart (NodeStatus uptime goes back to 0 and
+   the node table re-asks GetNodeInfo) and compares `software_version` major, minor and
+   `vcs_commit` with the descriptor. Equal: success. The old version: the update failed or rolled
+   back.
+
+Amidala runs one update at a time. On failure the target goes back to `OPERATIONAL` with its old
+image still running, sets health `WARNING` for 10 s, and keeps the reason for the board to
+report. Amidala decides an update failed when:
+
+- the target leaves `SOFTWARE_UPDATE` without restarting;
+- no `file.Read` arrives for 10 s;
+- the target isn't back online 30 s after its last read; or
+- it comes back with the old version.
+
+If Amidala restarts mid-update, the target's reads time out and it aborts. Nothing on the target
+changes until step 5 succeeds.
+
+### Wire details
+
+- **Path.** `ImageSource::path()` is two bytes, `"f"` plus a counter digit that changes with each
+  staged image. With the path last in `file.Read`'s request (the tail-array encoding), offset (5
+  bytes) plus path (2) fill exactly one frame, so a read request is a single frame. The server
+  answers `NOT_FOUND` for any other path, so a target still reading a replaced image fails
+  instead of mixing two images.
+- **Priority.** Update traffic is priority 24, the lowest of ours: control traffic wins every
+  arbitration.
+- **Speed.** A full `file.Read` response is 256 data bytes plus a 2-byte error and the transfer
+  CRC: 38 frames, about 6 ms at 1 Mbit/s. With Amidala's turnaround, expect 20–30 KB/s, so about a
+  minute for a 1.3 MB ESP32 image. The bus is busy but not blocked, because of the priority. More
+  than one read in flight can come later if a minute is too long.
+
+### App descriptor
+
+A fixed-layout struct in every PunderWorks image, so Amidala and the target can tell what an
+image is for before running it. It's the same for every MCU and language: DPS emits the same
+bytes from Rust, and the STM32 bridge from C.
+
+Little-endian, 8-byte aligned, 80 bytes:
+
+| Offset | Field | Type | Notes |
+|---|---|---|---|
+| 0 | magic | `char[8]` | `"PWAppDsc"` |
+| 8 | layout | `uint8` | 1 |
+| 9 | hw_major | `uint8` | The hardware this image runs on |
+| 10 | hw_minor_min | `uint8` | |
+| 11 | hw_minor_max | `uint8` | Inclusive |
+| 12 | sw_major | `uint8` | Reported in GetNodeInfo |
+| 13 | sw_minor | `uint8` | Reported in GetNodeInfo |
+| 14 | sw_patch | `uint8` | Shown in Amidala's UI; GetNodeInfo has no field for it |
+| 15 | reserved | `uint8` | 0 |
+| 16 | vcs_commit | `uint32` | Short git hash; reported in GetNodeInfo |
+| 20 | reserved | `uint32[3]` | 0. Room for a size and CRC stamped after the build, if the STM32 bootloader needs them |
+| 32 | board | `char[48]` | The node name, e.g. `com.punderworks.body`, NUL-padded |
+
+- PunderCAN provides the struct and a macro that defines it. The node's `Identity` is built from
+  it (name, software version, VCS commit), so GetNodeInfo and the image can't disagree, and the
+  reference keeps the linker from dropping the descriptor.
+- Readers scan the whole image at 8-byte steps for the magic, then check `layout` and that
+  `board` is NUL-terminated. The scanner holds the magic bit-inverted, so code that scans for
+  descriptors doesn't plant a second match in its own image. The scanner is a small state
+  machine fed chunk by chunk, so the target checks while streaming and Amidala checks in place.
+- ESP-IDF has its own `esp_app_desc_t`, which carries a version string but no hardware range and
+  doesn't exist on the STM32; ours is one format for every board. ESP-IDF's own image integrity
+  check (checksum and SHA-256) stays in force on top.
+
+### Rollback
+
+ESP32 targets use their two OTA slots and ESP-IDF's rollback. The pinned Arduino-ESP32 (3.3.9)
+builds its bootloader with `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`. A new image boots
+`PENDING_VERIFY`; if it resets before confirming, the bootloader starts the old image again.
+
+Arduino confirms a pending image itself in `initArduino()` unless the sketch overrides the weak
+`verifyRollbackLater()` to return true. PunderCAN supplies a one-line macro that does that, and
+the updatee then confirms the image only when it has shown it works on the bus:
+
+- the node is online (out of its listening phase, with no ID conflict);
+- it has received Amidala's NodeStatus (receive works); and
+- the controller has accepted its own NodeStatus frames (transmit works), for 10 s.
+
+If that hasn't happened 60 s after boot, it calls `esp_ota_mark_app_invalid_rollback_and_reboot()`
+and the old image comes back. Boards may add their own checks before confirming.
+
+DPS implements the same updatee in Rust (esp-hal); the DPS session confirms what its OTA and
+rollback support looks like before its PR.
+
+### Interfaces
+
+```cpp
+// Amidala: what the file server reads (implemented over the PSRAM upload).
+class ImageSource {
+public:
+  virtual ~ImageSource() {}
+  virtual const char *path() const = 0;   // what BeginFirmwareUpdate names
+  virtual uint32_t size() const = 0;
+  // Up to len bytes at offset; returns the count (0 at the end), or -1 on error.
+  virtual int32_t read(uint32_t offset, uint8_t *buf, uint16_t len) = 0;
+};
+
+// Updatee: where the image goes (Esp32OtaSink over esp_ota_*; a memory sink in tests).
+class FirmwareSink {
+public:
+  virtual ~FirmwareSink() {}
+  virtual uint32_t capacity() const = 0;               // the inactive slot's size
+  virtual bool begin(uint32_t size) = 0;
+  virtual bool write(uint32_t offset, const uint8_t *data, uint16_t len) = 0;
+  virtual bool finish() = 0;   // the platform's own check; select the new image
+  virtual void abort() = 0;
+};
+```
+
+Only Amidala serves images; the STM32 bridge never does.
+
+### Code PRs
+
+6. App descriptor (struct, macro, scanner) and the file server over `ImageSource`.
+7. Updatee: the state machine over `FirmwareSink`, NodeStatus mode, abort paths, the confirm
+   rules, and `Esp32OtaSink`. Tested natively with a memory sink and SimBus, including every
+   abort path; CI compiles the ESP32 sink.
+8. Updater, for Amidala: matching, BeginFirmwareUpdate, progress, the failure timeouts and
+   verification.
+
 ## Later (designed here before code)
 
-- **Firmware update.** The standard DroneCAN flow:
-  1. Amidala sends `file.BeginFirmwareUpdate`.
-  2. The target pulls the image with `file.Read`, served by Amidala together with `file.GetInfo`,
-     and publishes NodeStatus mode SOFTWARE_UPDATE meanwhile.
-  3. Amidala checks the result with GetNodeInfo.
-
-  ESP32 targets write their inactive OTA slot, with rollback. The STM32 bridge needs its own CAN
-  bootloader. Devices behind a bridge are never flashed over CAN.
-- **Image source (decided 2026-12-10):** daughter-board images reach Amidala only by browser
-  upload; Amidala releases bundle none. Amidala will probably stage an upload in PSRAM, not flash.
-  So the `file.GetInfo` / `file.Read` server reads through a small interface, not a filesystem:
-
-  ```cpp
-  class ImageSource {
-  public:
-    virtual ~ImageSource() {}
-    virtual const char *path() const = 0;   // what BeginFirmwareUpdate names
-    virtual uint32_t size() const = 0;
-    // Up to len bytes at offset; returns the count (0 at the end), or -1 on error.
-    virtual int32_t read(uint32_t offset, uint8_t *buf, uint16_t len) = 0;
-  };
-  ```
-
-  Only Amidala serves images; the STM32 bridge never does.
-- **App descriptor:** a fixed-layout struct in every image:
-  - magic;
-  - board name;
-  - compatible hardware versions;
-  - firmware version;
-  - size;
-  - CRC.
-
-  Amidala reads it from the file before sending BeginFirmwareUpdate and refuses a mismatch.
 - **`punderworks.serial`** for the bridge: data with sequence numbers, credit-based flow control,
   and port configuration.
 - **Addressed text command:** carries Amidala's existing `XX:` command strings to the body
@@ -689,6 +820,7 @@ order anything. Urgency comes from the priority field. Safety stop goes at prior
 |---|---|
 | One library for all C/C++ boards; DPS takes only DSDL | Decided |
 | Standard DroneCAN firmware update; no flashing behind a bridge | Decided |
+| Firmware update details: PunderWorks app descriptor, 2-byte image path, confirm after 10 s healthy on the bus, roll back at 60 s | Proposed (PR 6 design) |
 | Static node IDs (Amidala 10, DPS 60 + circuit) | Decided |
 | Priorities 8 / 16 / 24 | Decided |
 | License: MIT, like libcanard and the DroneCAN DSDL | Decided |
