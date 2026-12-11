@@ -7,11 +7,11 @@ CAN bus needs to agree on, so no board repo keeps its own copy of the protocol.
 
 ## Status
 
-**Early.** The repository has a test and CI skeleton. The design is in
+**Early.** The DSDL and generated code are here; the node core is next. The design is in
 [docs/design.md](docs/design.md), and the work lands as separate PRs:
 
-1. Skeleton: library manifest, native tests, CI *(this)*
-2. DSDL and generated code: the `punderworks.*` types move here from DroidPowerSense
+1. Skeleton: library manifest, native tests, CI *(done)*
+2. DSDL and generated code: the `punderworks.*` types move here from DroidPowerSense *(this)*
 3. Node core: NodeStatus, GetNodeInfo, a node table, a request client, subscription routing
 4. ESP32 TWAI adapter with bus stats and the standard bit timing
 5. Later: firmware update over CAN, serial bridging, text commands, safety stop
@@ -64,11 +64,28 @@ pio test -e native
 scripts/coverage.sh --fail-under 80
 ```
 
+### Adding or changing a type
+
+`src/dronecan/` is generated from [`dsdl/`](dsdl) and never edited by hand. The generator needs
+`empy==3.3.4` and `pexpect` (CI uses Python 3.11).
+
+1. Pick an ID from the family's block in [docs/ids.md](docs/ids.md) and add the `.uavcan` file
+   under `dsdl/punderworks/<family>/`. Add the type to `TYPES` in `scripts/gen_dronecan.py`.
+2. Regenerate: `python3 scripts/gen_dronecan.py`
+3. Run `python3 scripts/check_ids.py`. It prints the new type's signature; add its row to the
+   register's *Assigned* table.
+4. Commit the DSDL, the register row and the regenerated `src/dronecan/` together.
+
+CI regenerates and fails on any difference, and fails if a type doesn't match its register row.
+A shipped type's fields never change: add a new type instead.
+
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| [`src/punder_can/`](src/punder_can) | The library |
+| [`dsdl/`](dsdl) | PunderWorks DSDL definitions, the source of truth for every `punderworks.*` type |
+| [`src/dronecan/`](src/dronecan) | Generated: libcanard and the C code for the types (do not edit) |
+| [`src/punder_can/`](src/punder_can) | The library's own code |
 | [`test/`](test) | Native unit tests |
 | [`docs/`](docs) | Design and the ID register |
 | [`scripts/`](scripts) | Test, coverage and (later) code-generation scripts |

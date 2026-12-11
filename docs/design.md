@@ -77,7 +77,7 @@ src/dronecan/             Generated: libcanard + types. Never edited by hand.
 src/punder_can/           Node core (C++)
 src/punder_can/esp32/     TWAI adapter, compiled only when ESP_PLATFORM is defined
 scripts/gen_dronecan.py   Generator (ported from Amidala, same pins)
-scripts/check_signatures.py
+scripts/check_ids.py      Checks dsdl/ against docs/ids.md (IDs, blocks, frozen signatures)
 scripts/native_sanitizers.py, coverage.sh, coverage_flags.py
 test/                     Native unit tests, including a simulated multi-node bus
 docs/                     This file, ids.md, protocol notes
@@ -111,12 +111,43 @@ Amidala's set plus:
 - `scripts/gen_dronecan.py` is Amidala's script with the same pins for dronecan_dsdlc, pydronecan,
   DSDL and libcanard. The DroidPowerSense pin goes away: it reads `dsdl/` from this repo.
 - CI regenerates and fails on any diff.
-- `scripts/check_signatures.py` recomputes every `punderworks.*` signature with pydronecan and
-  compares it with a committed table (`dsdl/signatures.txt`). Changing a frozen signature fails CI.
-  A new type is added to the table in the same PR. DPS's `dsdl_signatures.rs` keeps checking its
-  own constants.
-- After this lands, DroidPowerSense should point at this repo for its DSDL. That's a change in DPS's
-  repo, which I'll report to its session rather than make.
+- `scripts/check_ids.py` recomputes every `punderworks.*` signature with pydronecan and compares
+  it, with the type's ID, to its row in [`docs/ids.md`](ids.md). The ID must also lie in its
+  namespace's block. So the register is the one table of record: a new type gets its row in the
+  same PR, and changing a shipped type's fields fails CI. DPS's `dsdl_signatures.rs` keeps checking
+  its own constants.
+- `test/test_dsdl` sends each PunderWorks type between two real libcanard instances, including the
+  multi-frame GetBatteryPreset reply, and checks the frozen IDs and signatures in the generated
+  headers.
+- After this lands, DroidPowerSense takes its DSDL from this repo. See the next section.
+
+### How DroidPowerSense tracks the DSDL (recommendation)
+
+DPS is Rust and doesn't use the generated C code. Its signature test
+(`src/core/tests/dsdl_signatures.rs`) loads `../../dsdl` relative to the crate, next to standard
+types it keeps in `tests/fixtures/dsdl`. **Recommended: a checked-in copy, verified in CI against a
+pinned PunderCAN commit.** This is the pattern Amidala's generator already uses for upstream
+pins.
+
+1. DPS keeps `dsdl/punderworks/` as an exact copy of PunderCAN's `dsdl/punderworks/`: the whole
+   namespace, so the check is a plain directory diff.
+2. A one-line file, `dsdl/PUNDERCAN_COMMIT`, names the PunderCAN commit it was copied from.
+   `dsdl/README.md` says the folder is a copy and is never edited in DPS.
+3. A DPS CI job checks out PunderCAN at that commit and runs
+   `diff -r dsdl/punderworks <checkout>/dsdl/punderworks`, failing on any difference.
+4. To change a type, change it here first: new DSDL, register row, regenerated code. Then DPS bumps
+   the pin and copies the folder in one PR. Its signature test keeps checking its Rust constants
+   against the copy.
+
+Why not a git submodule:
+- `cargo test` from a plain clone would find no DSDL unless the clone was recursive.
+- Every DPS CI job would need `submodules: true`.
+- A dirty or detached submodule is easy to commit by accident.
+
+The copy keeps DPS self-contained and builds offline. The CI diff gives the same guarantee as a
+submodule: DPS can't drift from PunderCAN unnoticed.
+
+This is a DPS change, for the DPS session to make once PR 2 is merged.
 
 ## Node core (PR 3)
 
@@ -148,6 +179,8 @@ struct Subscription {
   uint64_t signature;
   void (*handler)(void *ctx, Node &node, CanardRxTransfer &t);
   void *ctx;
+  // The handler must decode `t` before it returns and never keep the pointer:
+  // libcanard frees a multi-frame transfer's buffers when the callback returns.
   // Optional: called from libcanard's accept callback; false drops the transfer.
   bool (*acceptFrom)(void *ctx, uint8_t sourceNodeId) = nullptr;
 };
@@ -230,6 +263,10 @@ using BridgeNode  = StaticNode<1024, 4, 8, 2>;
     try is ignored, as in Amidala today.
   - The callback runs once, with the response or a timeout.
   - The number of pending calls is fixed (`MaxPending`).
+- **Decode in the handler.** libcanard frees a multi-frame transfer's buffer blocks as soon as the
+  receive callback returns, so a handler must decode the `CanardRxTransfer` before it returns and
+  must not keep the pointer. (Found writing PR 2's tests: a copy decoded afterwards read a
+  reused block.)
 - **Routing:** `shouldAccept` accepts a transfer only if a subscription matches its type and ID,
   and returns that subscription's signature. Core types (NodeStatus, GetNodeInfo) are
   subscriptions that the node registers itself. Any request without a subscription is left
