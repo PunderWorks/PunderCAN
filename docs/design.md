@@ -901,7 +901,22 @@ Only Amidala serves images; the STM32 bridge never does.
      check. The ESP32 example uses all of them, and CI builds it for the S3 and C3. Tested natively with a memory sink and SimBus, including every
    abort path; CI compiles the ESP32 sink.
 8. Updater, for Amidala: matching, BeginFirmwareUpdate, progress, the failure timeouts and
-   verification.
+   verification. *Done:* `Updater` (`src/punder_can/updater.h`).
+   - `start(target, image)` refuses, changing nothing, when an update is running, the image
+     hasn't exactly one valid descriptor, the target isn't online and identified, or the image
+     doesn't fit it (`Updater::fits()`, also for listing candidates). It serves the image, then
+     sends BeginFirmwareUpdate once (a command: never resent).
+   - It follows the target through node-table events and the file server's stats: progress
+     from the reads, `kNoReads` after 10 s without one, `kAborted` on a status without
+     `SOFTWARE_UPDATE` (once one with it was seen, or 1.5 s after the target accepted: a status
+     queued before the answer can still arrive after it), `kNotBack` 30 s after the last read or
+     the restart, or if GetNodeInfo goes unanswered.
+   - After the restart, GetNodeInfo decides: the new major, minor and VCS commit start a 60 s
+     settling period, the old ones are `kOldVersion`, others `kWrongVersion`. A restart while
+     settling is checked again: the old version back is `kRolledBack`; the new one keeps the
+     original deadline.
+   - `busy()` stays true until the update is done, settling included: Amidala blocks its own OTA
+     and restart while it is. It uses one of the node's listener slots.
 
 ## Later (designed here before code)
 
