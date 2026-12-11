@@ -7,16 +7,21 @@ CAN bus needs to agree on, so no board repo keeps its own copy of the protocol.
 
 ## Status
 
-**In use from v0.1.0.** The DSDL, the generated code, the node core, the ESP32 adapter and firmware
-update over CAN are here. The design is in [docs/design.md](docs/design.md), and the work lands as
+**In use from v0.1.0.** The DSDL, the generated code, the node core, the ESP32 adapter, firmware
+update over CAN, the safety stop, text commands, serial bridging and the STM32 bridge bootloader's
+core are here. The design is in [docs/design.md](docs/design.md), and the work lands as
 separate PRs:
 
 1. Skeleton: library manifest, native tests, CI *(done)*
 2. DSDL and generated code: the `punderworks.*` types move here from DroidPowerSense *(done)*
 3. Node core: NodeStatus, GetNodeInfo, a node table, a request client, subscription routing *(done)*
 4. ESP32 TWAI adapter with bus stats and the standard bit timing *(done, v0.1.0)*
-5. Firmware update over CAN: app descriptor, file server, updatee with rollback, updater *(v0.2.0)*
-6. Later: serial bridging, text commands, safety stop
+5. Firmware update over CAN: app descriptor, file server, updatee with rollback, updater *(done, v0.2.0)*
+6. Safety stop: `SafetyPublisher` (Amidala) and `SafetyMonitor` (boards) *(done, v0.3.0)*
+7. Text commands: `TextCommandServer` and `TextCommandSender` *(done, v0.3.0)*
+8. Serial bridging: `SerialBridge` (DroidCANBridge) and `SerialLink` (host) *(done, v0.3.0)*
+9. STM32 bridge CAN bootloader: image stamp and check, handoff, boot decision *(core done, v0.3.0;
+   the STM32 adapters live in DroidCANBridge)*
 
 ## The PunderWorks CAN bus
 
@@ -44,7 +49,7 @@ Add it to a PlatformIO environment with a pinned tag:
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.2.0
+	https://github.com/PunderWorks/PunderCAN.git#v0.3.0
 ```
 
 A board builds one node, hands it every received frame, and ticks it from its loop:
