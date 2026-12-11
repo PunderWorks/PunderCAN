@@ -70,13 +70,19 @@ void Client::tick(uint32_t nowMs) {
   for (uint8_t i = 0; i < fS.maxPending; i++) {
     Pending &p = fS.pending[i];
     if (p.handle == 0) continue;
+    bool expired = (uint32_t)(nowMs - p.sentMs) >= p.spec.timeoutMs;
     if (p.needSend) {
-      send(i, retryPayload(i));
+      // A retry waiting for room in libcanard's pool. It gets one timeout's
+      // worth of waiting (sentMs was set when it started to wait); after
+      // that the call gives up, so a pool that stays full can't hold its
+      // slot forever.
+      if (!send(i, retryPayload(i)) && expired) finish(i, CallStatus::kTimeout, nullptr);
       continue;
     }
-    if ((uint32_t)(nowMs - p.sentMs) < p.spec.timeoutMs) continue;
+    if (!expired) continue;
     if (p.triesSent < p.spec.tries) {
       p.needSend = true;  // until it is queued, a reply to the old try doesn't count
+      p.sentMs = nowMs;   // the wait for room starts now
       send(i, retryPayload(i));
     } else {
       finish(i, CallStatus::kTimeout, nullptr);

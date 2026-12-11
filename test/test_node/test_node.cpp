@@ -817,6 +817,45 @@ static void test_retry_waits_for_room_in_the_pool() {
   TEST_ASSERT_EQUAL(CallStatus::kOk, log.status);
 }
 
+// A retry that can't be queued for a whole timeout gives up: the callback
+// runs with kTimeout and the slot is free again (it once waited forever).
+static void test_a_retry_that_never_gets_room_times_out() {
+  SimBus bus;
+  StaticNode<256, 2, 1, 1, 2, 4, 4> a;  // 8 blocks, 2 pending calls
+  TestNode b;
+  CommandServer server;
+  server.hold = true;
+  b.subscribe(server.subscription());
+  CanBus *pa = bus.attach(a);
+  CanBus *pb = bus.attach(b);
+  a.start(10, pa, kT0);
+  b.start(61, pb, kT0);
+  bus.run(kT0, kOnlineAt + 100);
+  CallLog log;
+  CallHandle h = sendCommand(a, 61, 2, &log, 2, 300);
+  TEST_ASSERT_TRUE(h != 0);
+  bus.deliver(kOnlineAt + 110);
+  bus.refuse(pa, true);  // the bus stays down: the pool never drains
+  uint8_t tid = 0;
+  while (broadcastEvent(a, 1, &tid)) {
+  }
+  bus.run(kOnlineAt + 120, kOnlineAt + 600);  // try 1 timed out; the retry is waiting for room
+  TEST_ASSERT_EQUAL_INT(0, log.calls);
+  TEST_ASSERT_TRUE(a.client().pending(h));
+  bus.run(kOnlineAt + 610, kOnlineAt + 1000);  // and waited a whole timeout
+  TEST_ASSERT_EQUAL_INT(1, log.calls);
+  TEST_ASSERT_EQUAL(CallStatus::kTimeout, log.status);
+  TEST_ASSERT_FALSE(a.client().pending(h));
+  TEST_ASSERT_EQUAL_INT(1, server.requests);  // the retry never went out
+  // Once the bus is back, the freed slot takes a new call.
+  bus.refuse(pa, false);
+  bus.step(kOnlineAt + 1010);
+  CallLog next;
+  TEST_ASSERT_TRUE(sendCommand(a, 61, 3, &next) != 0);
+  bus.deliver(kOnlineAt + 1020);
+  TEST_ASSERT_EQUAL_INT(2, server.requests);
+}
+
 // ---- GetNodeInfo server --------------------------------------------------------
 
 struct InfoLog {
@@ -893,5 +932,6 @@ int main(int, char **) {
   RUN_TEST(test_any_transfer_brings_a_node_back_online);
   RUN_TEST(test_a_silent_node_is_asked_again_after_it_restarts);
   RUN_TEST(test_retry_waits_for_room_in_the_pool);
+  RUN_TEST(test_a_retry_that_never_gets_room_times_out);
   return UNITY_END();
 }

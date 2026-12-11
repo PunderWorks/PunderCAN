@@ -351,7 +351,10 @@ Design notes on the API:
 - **Retry payloads:** a single-try call keeps no copy. A call with `tries > 1` keeps up to
   `MaxRetryPayload` bytes, and `call()` refuses a bigger one. All of DpsCanLink's retried reads fit
   in 16 bytes: GetNodeInfo 0, GetBatteryPreset 1, GetSet read by index about 4.
-- **Timeouts** are per try. After the last try the callback runs with `kTimeout`. For writes,
+- **Timeouts** are per try. After the last try the callback runs with `kTimeout`. A retry that
+  can't be queued (libcanard's pool is full, e.g. after a bus-off) waits up to one more timeout
+  for room, then the call ends with `kTimeout`, so a pool that stays full can't hold a slot
+  forever. For writes,
   DpsCanLink passes PowerManager's step timeout, so the two time out together.
 - **Discovery is built in.** The core sends GetNodeInfo (3 tries) to every node that appears,
   restarts or comes back. Features watch `kIdentified` and match on `name`. DpsCanLink no longer
