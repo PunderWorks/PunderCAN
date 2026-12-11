@@ -1,0 +1,440 @@
+# PunderCAN design
+
+Status: **reviewed**. The license, bit timing and vendor ID blocks were decided on 2026-12-10. Code
+follows this document one PR at a time.
+
+## Goal
+
+One library that every PunderWorks C/C++ board links to join the PunderWorks CAN bus, so that no
+board carries its own copy of the protocol. It holds:
+
+- the PunderWorks DSDL definitions (the source of truth for every `punderworks.*` type);
+- the generated C code for those types and the standard `uavcan.*` types the boards use, plus
+  libcanard;
+- a small DroneCAN node core with no Arduino or heap dependency;
+- thin bus adapters for the MCUs we use, starting with the ESP32 TWAI.
+
+DroidPowerSense stays in Rust and takes only the DSDL from here.
+
+## The bus
+
+| | |
+|---|---|
+| Protocol | DroneCAN (UAVCAN v0) over libcanard. Not Cyphal. |
+| Physical | Classic CAN 2.0B, 29-bit IDs, 1 Mbit/s. No CAN FD: Amidala's ESP32-S3 has classic CAN only. |
+| Bit timing | 1 Mbit/s, sample point 80 %. See [Bit timing](#bit-timing). |
+| Node IDs | Static for now: Amidala 10, DPS 60 + circuit (61, 62). Dynamic allocation, with Amidala as allocator, later. |
+| Priorities | 8 safety and events, 16 data, 24 status. Responses take their request's priority. (These are libcanard's `HIGH`, `MEDIUM` and `LOW` values.) |
+| Vendor IDs | Register in [`docs/ids.md`](ids.md). See [Vendor IDs](#vendor-ids). |
+
+### Boards
+
+| Board | MCU / stack | Uses |
+|---|---|---|
+| Amidala V2 / V2 Lite | ESP32-S3, Arduino (pioarduino 55.03.39, IDF 5.5) | Everything: DSDL code, node core, TWAI adapter, later the firmware-update server |
+| DroidPowerSense | ESP32-C5, Rust (esp-hal) | The DSDL only |
+| R2D2BodyController | ESP32-C3 SuperMini, Arduino | DSDL code, node core, TWAI adapter |
+| WirelessCAN | ESP32-C3 | TWAI adapter and the node core for its own status. It forwards other nodes' frames raw, without decoding them. |
+| DroidCANBridge | STM32C092, small flash and RAM | DSDL code and node core, with its own FDCAN adapter in its repo |
+
+## Layers
+
+```
+  ┌───────────────────────────────────────────────────────────────┐
+  │ Board features (stay in each board's repo)                    │
+  │   Amidala: DPS power link, catalog and param reads            │
+  │   Body controller: command handling   Bridge: serial port      │
+  ├───────────────────────────────────────────────────────────────┤
+  │ PunderCAN services (later, one file each, opt-in)             │
+  │   FirmwareUpdateServer, OtaUpdatee, ParamServer, …            │
+  ├───────────────────────────────────────────────────────────────┤
+  │ Node core  (src/punder_can/)                                   │
+  │   Node: one libcanard instance, NodeStatus, GetNodeInfo        │
+  │   NodeTable · Client (requests + retries) · subscriptions      │
+  ├───────────────────────────────────────────────────────────────┤
+  │ Generated types + libcanard  (src/dronecan/, generated)        │
+  ├───────────────────────────────────────────────────────────────┤
+  │ CanBus interface  ◄── adapters: Esp32TwaiBus (here),           │
+  │                       Stm32FdcanBus (bridge repo), SimBus (tests)│
+  └───────────────────────────────────────────────────────────────┘
+```
+
+Rules:
+
+- Nothing above the adapters includes a framework or MCU header. The node core builds natively
+  and is tested there.
+- Features never own libcanard. They register the transfers they handle with the node and send
+  through it.
+- No heap after init. All storage comes from template sizes or from buffers the caller passes in.
+
+## Repository layout
+
+```
+library.json              PlatformIO library manifest (platforms: *)
+platformio.ini            Test envs only: native, native-coverage, esp32s3/esp32c3 compile checks
+dsdl/punderworks/…        DSDL source of truth
+src/dronecan/             Generated: libcanard + types. Never edited by hand.
+src/punder_can/           Node core (C++)
+src/punder_can/esp32/     TWAI adapter, compiled only when ESP_PLATFORM is defined
+scripts/gen_dronecan.py   Generator (ported from Amidala, same pins)
+scripts/check_signatures.py
+scripts/native_sanitizers.py, coverage.sh, coverage_flags.py
+test/                     Native unit tests, including a simulated multi-node bus
+docs/                     This file, ids.md, protocol notes
+```
+
+The generated headers keep their flat names (`uavcan.protocol.NodeStatus.h`), so Amidala's
+`#include` lines don't change when it moves from `third_party/dronecan` to this library.
+
+### Which generated types ship
+
+Amidala copies only the types it uses. A shared library should carry the union of every board's
+types instead, so adding a board doesn't need a regeneration. Linkers drop unused encoders, since
+every PlatformIO toolchain we use builds with `-ffunction-sections` and `--gc-sections`. The list starts as
+Amidala's set plus:
+
+- `uavcan.protocol.file.BeginFirmwareUpdate`, `file.Read`, `file.GetInfo` (firmware update);
+- the PunderWorks types as they are added.
+
+## DSDL and code generation (PR 2)
+
+- `dsdl/punderworks/power/` moves here byte for byte from DroidPowerSense at the commit Amidala pins
+  today (`633faa0`), so the signatures stay as they are. The IDs and signatures are frozen: DPS boards are built.
+
+  | ID | Type | Signature |
+  |---|---|---|
+  | 20600 | `punderworks.power.Event` | `0x50A52C45A5503BD1` |
+  | 20601 | `punderworks.power.BoardStatus` | `0x1B0A60DB071677B7` |
+  | 220 | `punderworks.power.Command` | `0x53372AA63BFFA665` |
+  | 221 | `punderworks.power.GetBatteryPreset` | `0xEED447E0DF4DCAB3` |
+
+- `scripts/gen_dronecan.py` is Amidala's script with the same pins for dronecan_dsdlc, pydronecan,
+  DSDL and libcanard. The DroidPowerSense pin goes away: it reads `dsdl/` from this repo.
+- CI regenerates and fails on any diff.
+- `scripts/check_signatures.py` recomputes every `punderworks.*` signature with pydronecan and
+  compares it with a committed table (`dsdl/signatures.txt`). Changing a frozen signature fails CI.
+  A new type is added to the table in the same PR. DPS's `dsdl_signatures.rs` keeps checking its
+  own constants.
+- After this lands, DroidPowerSense should point at this repo for its DSDL. That's a change in DPS's
+  repo, which I'll report to its session rather than make.
+
+## Node core (PR 3)
+
+### API sketch
+
+```cpp
+namespace punder_can {
+
+// Anything that can put a frame on the bus.
+class CanBus {
+public:
+  virtual ~CanBus() {}
+  // Non-blocking. False when it can't take the frame now; it is offered again later.
+  virtual bool send(const CanardCANFrame &frame) = 0;
+};
+
+struct Identity {
+  const char *name;            // "com.punderworks.amidala"
+  uint8_t swMajor, swMinor;
+  uint32_t vcsCommit;          // 0 if unknown
+  uint8_t hwMajor, hwMinor;
+  uint8_t uniqueId[16];        // from eFuse MAC / STM32 UID
+};
+
+// One entry per transfer kind a feature handles.
+struct Subscription {
+  CanardTransferType type;     // broadcast, request or response
+  uint16_t dataTypeId;
+  uint64_t signature;
+  void (*handler)(void *ctx, Node &node, CanardRxTransfer &t);
+  void *ctx;
+  // Optional: called from libcanard's accept callback; false drops the transfer.
+  bool (*acceptFrom)(void *ctx, uint8_t sourceNodeId) = nullptr;
+};
+
+struct NodeInfo {               // one row of the node table
+  uint8_t id;                   // 0: free
+  uint8_t health, mode;
+  uint32_t uptimeS;
+  uint32_t lastSeenMs;
+  bool infoKnown;               // GetNodeInfo answered
+  char name[48];                // truncated GetNodeInfo name
+  uint8_t uniqueId[16];
+  uint8_t swMajor, swMinor, hwMajor, hwMinor;
+  uint32_t vcsCommit;
+};
+
+class Node {
+public:
+  enum class State : uint8_t { kOff, kListening, kOnline, kIdConflict };
+
+  bool start(uint8_t nodeId, CanBus *bus, uint32_t nowMs);   // enters kListening
+  void stop();
+  void onFrame(const CanardCANFrame &f, uint32_t nowMs);
+  void tick(uint32_t nowMs);
+
+  // Features
+  bool subscribe(const Subscription &s);                       // false when the table is full
+  bool broadcast(uint64_t sig, uint16_t id, uint8_t *tid, uint8_t prio,
+                 const uint8_t *payload, uint16_t len);
+  bool respond(const CanardRxTransfer &req, uint64_t sig, uint16_t id,
+               const uint8_t *payload, uint16_t len);
+  Client &client();
+
+  // Status
+  void setHealth(uint8_t h);  void setMode(uint8_t m);  void setVendorStatus(uint16_t v);
+  State state() const;
+  const NodeInfo *nodes(uint8_t *count) const;
+  const NodeInfo *find(uint8_t id) const;
+  const NodeInfo *findByName(const char *name) const;   // first online match
+  Stats stats() const;   // dropped (pool full), rx transfers, conflicts
+};
+
+// Storage sized at compile time; no heap.
+template <size_t PoolBytes, uint8_t MaxNodes, uint8_t MaxSubs, uint8_t MaxPending>
+class StaticNode : public Node { /* arrays */ };
+
+using AmidalaNode = StaticNode<4096, 16, 24, 16>;
+using BridgeNode  = StaticNode<1024, 4, 8, 2>;
+}
+```
+
+### Behaviour
+
+- **Clock:** a 64-bit microsecond clock built from a 32-bit millisecond counter, as Amidala does,
+  so `millis()` wrapping is harmless.
+- **NodeStatus:** published every 1 s at priority 24. Health, mode and the vendor status code come
+  from the setters. Uptime counts from `start()`.
+- **GetNodeInfo server:** always on. It answers from `Identity` and the current status.
+- **Node table:** filled from every NodeStatus. A new node, a node whose uptime went backwards, or one that comes back
+  after `kOfflineMs` (3 s, three missed NodeStatus) gets a GetNodeInfo request (3 tries). The
+  table keeps the reply. When full, the slot quiet longest is reused. Features can register for
+  "node appeared / restarted / went offline" events, which is how Amidala's DPS link finds
+  `com.punderworks.droidpowersense` boards without its own discovery code.
+- **Listen before talk:** after `start()` the node stays silent for 1.5 s, which is longer than the
+  NodeStatus period. If it hears its own node ID in that time it goes to `kIdConflict` and never
+  transmits. Otherwise it goes `kOnline`.
+- **Conflict detection while online:** CAN controllers don't receive their own frames, so any
+  frame that carries our source ID means a second node uses it. The node then:
+  - stops transmitting;
+  - sets `kIdConflict`;
+  - counts the event.
+
+  The application decides what to do: Amidala shows it in the web UI, and DPS's equivalent is a
+  config fix.
+- **Request client:** `Client::call(dest, sig, id, payload, len, prio, tries, timeoutMs, cb, ctx)`.
+  - Every (destination, service) pair gets its own transfer ID.
+  - A retry is sent with a new transfer ID and forgets the old one, so a late reply to an earlier
+    try is ignored, as in Amidala today.
+  - The callback runs once, with the response or a timeout.
+  - The number of pending calls is fixed (`MaxPending`).
+- **Routing:** `shouldAccept` accepts a transfer only if a subscription matches its type and ID,
+  and returns that subscription's signature. Core types (NodeStatus, GetNodeInfo) are
+  subscriptions that the node registers itself. Any request without a subscription is left
+  unanswered, as DroneCAN v0 expects.
+- **Flush:** after every send and every received frame, drain libcanard's queue into `CanBus`
+  until it refuses a frame.
+- **Housekeeping:** `canardCleanupStaleTransfers` once a second.
+
+### What Amidala's DPS link needs from the core
+
+From the Amidala session, checked against `DpsCanLink` and `test_dps_can.cpp`:
+
+1. **Late replies are ignored.** Each (board, service) pair has its own transfer ID. A reply is
+   matched to its request by transfer ID, so a reply to an earlier try or an abandoned operation is
+   dropped. `Client` does this.
+2. **Restart and return events.** The node table raises distinct events: *appeared* (new node),
+   *identified* (GetNodeInfo answered), *restarted* (uptime went backwards, or a NodeStatus with
+   mode or uptime showing a fresh boot), *back online* (heard again after `kOfflineMs`) and
+   *offline*. DpsCanLink re-reads a board on *restarted* and *back online*.
+3. **Caller-provided memory.** Amidala builds the link in PSRAM with placement new into a
+   `heap_caps_malloc` block. `StaticNode<…>` keeps all of its storage inside the object and never
+   allocates, so constructing it in place with placement new works. A `Node` constructor that takes
+   external buffers covers boards that want the pool somewhere else.
+4. **Stop and restart with a new ID at runtime.** `stop()` leaves the bus and forgets every node,
+   subscription state and pending call (subscriptions themselves stay registered). `start(newId)`
+   rejoins with a fresh listen-before-talk. It needs no reboot.
+5. **Source filtering.** DPS accepts power messages only from nodes already identified as DPS
+   boards. A `Subscription` carries an optional `bool (*acceptFrom)(void *ctx, uint8_t source)`
+   that is called from libcanard's accept callback. It returns false to drop the transfer before
+   any frames are reassembled, which saves pool space.
+
+### What stays in Amidala
+
+`DpsCanLink` becomes a feature on top of `Node`:
+
+- `PowerLink`;
+- catalog and parameter reads;
+- the commands;
+- the conversions to the power model.
+
+It subscribes to BatteryInfo, CircuitStatus and the `punderworks.power` messages, uses `Client`
+for its requests, and uses node-table events for discovery. The diff to Amidala's tests should be
+mostly mechanical. I'll check this with the Amidala session before PR 3.
+
+### Tests
+
+A `SimBus` connects several `Node`s in one process. Each `send()` delivers the frame to every
+other node, with optional drop, delay and reordering. Tests cover:
+
+- discovery;
+- restart detection;
+- retries and late replies;
+- pool exhaustion;
+- listen-before-talk;
+- ID conflicts;
+- subscription routing;
+- the 32-bit `millis()` wrap.
+
+Amidala's `test_dps_can.cpp` is the model. Tests run under ASan and UBSan, and CI enforces a
+coverage floor.
+
+### Size budget
+
+The STM32C092 is the constraint. Targets: node core plus libcanard at most 12 KB flash and at most
+2 KB RAM, plus the pool (1 KB on the bridge). CI checks this by building a minimal STM32 example
+and printing its size. The check starts as a report; it becomes a hard limit later, by your call.
+
+## ESP32 TWAI adapter (PR 4)
+
+`punder_can::Esp32TwaiBus : CanBus`, built from Amidala's `TwaiCanBus` (legacy `driver/twai.h`,
+present in IDF 5.5), plus:
+
+- **Explicit timing.** A `twai_timing_config_t` from PunderCAN, not `TWAI_TIMING_CONFIG_1MBITS()`.
+  That macro differs between chips and IDF versions: 75 % on the S3 and C3, 80 % on chips that
+  clock TWAI from the crystal.
+- **Pins, queue lengths and acceptance filter** passed in, with an extended-frames-only default.
+- **Stats:** TX and RX frames, TX failures (queue full), RX overruns and drops (from
+  `twai_get_status_info`), TEC and REC, error-passive and bus-off counts, recoveries, and the last
+  bus-off time.
+- **Bus-off recovery** as today.
+
+CI compiles it for `esp32s3` and `esp32c3` against pioarduino 55.03.39, pinned by exact release
+URL.
+
+## Bit timing
+
+### What each controller can do at 1 Mbit/s
+
+| MCU | Clock | Limits | 1 Mbit/s options |
+|---|---|---|---|
+| ESP32-S3, ESP32-C3 (TWAI) | APB 80 MHz | BRP **even**, 2–16384; TSEG1 1–16; TSEG2 1–8; SJW ≤ 4 (IDF `twai_ll.h`) | 20 tq (BRP 4), 10 tq (BRP 8), 8 tq (BRP 10) |
+| ESP32-C5 (DPS, esp-hal `canfd`) | 80 MHz | BRP 1–255; prop 1–127; PS1 0–63; PS2 1–63 | 8, 10, 16, 20, 40, 80 tq |
+| STM32C092 (FDCAN) | 48 MHz (HSI48) | NBRP 1–512; NTSEG1 2–256; NTSEG2 2–128 | 8, 12, 16, 24, 48 tq |
+
+The sample point is (1 + TSEG1) / total time quanta. What each sample point needs:
+
+| Sample point | ESP32-S3 / C3 | ESP32-C5 | STM32C092 |
+|---|---|---|---|
+| 75 % | 20 tq: 1+14+5, SJW 4 ✓ | ✓ | ✓ |
+| 80 % | 20 tq: 1+15+4, SJW 3 ✓ | ✓ | ✗ (79.2 % at 24 tq) |
+| 85 % | 20 tq: 1+16+3, SJW 3 ✓ (TSEG1 at its maximum) | ✓ | ✗ (83.3 % or 87.5 %) |
+| 87.5 % | 8 tq: 1+6+1, SJW 1 only | ✓ | ✓ |
+
+The S3 and C3 can only reach 87.5 % with an 8-quantum bit and a 1-quantum phase segment 2, which
+leaves no room to resynchronize. That rules out 87.5 % for any bus with an ESP32-S3 or C3 on it.
+
+Today's nodes: Amidala 75 % (IDF default, 8 tq, SJW 1), DPS 81.25 % (16 tq). The 87.5 % in
+DroidCANBridge's notes isn't reachable by the ESP32s.
+
+The UAVCAN/CAN physical layer spec and CiA 301 recommend 87.5 % at 1 Mbit/s, and permit 75–90 %.
+Linux and Zephyr default to 75 % above 800 kbit/s because many controllers can't reach 87.5 %. On
+a droid-sized bus (a few metres), propagation delay doesn't limit us. What matters is that every
+node samples at about the same place.
+
+### Decision: 80 %
+
+80 % sits in the middle of the permitted range, and every ESP32 hits it exactly with a 4-quantum
+phase segment 2 and SJW 3. The STM32 is 0.8 % off.
+
+| MCU | Settings |
+|---|---|
+| ESP32-S3 / C3 | `{.clk_src = TWAI_CLK_SRC_DEFAULT, .quanta_resolution_hz = 20000000, .brp = 0, .tseg_1 = 15, .tseg_2 = 4, .sjw = 3, .triple_sampling = false}`: BRP 4, 1+15+4 = 20 tq. This is IDF's own 1 Mbit/s preset on crystal-clocked chips. |
+| ESP32-C5 (DPS) | `Timing { baud_rate_prescaler: 4, propagation_segment: 10, phase_segment_1: 5, phase_segment_2: 4, sync_jump_width: 3 }`: 1+10+5+4 = 20 tq. |
+| STM32C092 | Prescaler 2, TSEG1 18 tq, TSEG2 5 tq, SJW 4 tq (each written to `FDCAN_NBTP` minus 1): 1+18+5 = 24 tq, 79.2 %. |
+
+Changes this needs elsewhere, reported to those sessions and not made from here:
+
+- Amidala moves from the IDF macro to the PunderCAN struct when it adopts the library.
+- DPS changes `CAN_TIMING` from 81.25 % to 80 %.
+
+Alternatives considered:
+
+- **75 %:** exact on every controller, and Amidala needs no change. It sits at the edge of the
+  permitted range.
+- **85 %:** the closest the ESP32s get to the recommended 87.5 %, but it uses the S3's maximum TSEG1
+  and leaves a shorter phase segment 2. It's worth choosing only if a third-party node fixed at
+  87.5 % will share the bus. DroidCANBridge's notes mention motor controllers setting the bit rate.
+
+## Vendor IDs
+
+### Free ranges
+
+Upstream DSDL (pinned `a63c1cb`) already uses these vendor IDs:
+
+- **Messages:** between 20000 and 20052 (with gaps), 20100, 20200, 20300–20306, 20402–20407, 20500,
+  20554, 20790 and 21910. The exact list is in [`docs/ids.md`](ids.md).
+- **Services:** 210–217 (Hobbywing) and 240–242 (MPPT, Hobbywing).
+
+Only one node per bus should serve a given vendor service ID. A message ID can collide with
+third-party gear on the same bus, such as a Hobbywing ESC, so we stay clear of every ID upstream
+uses.
+
+### Decision
+
+The register itself is [`docs/ids.md`](ids.md).
+
+Every PunderWorks block sits in 20600–20789 (messages) and 218–239 (services), which upstream
+doesn't use. DPS's IDs are already inside them.
+
+| Family | Namespace | Messages | Services | Notes |
+|---|---|---|---|---|
+| Power (DPS) | `punderworks.power` | 20600–20619 | 218–223 | 20600, 20601, 220 and 221 used and frozen |
+| Common / protocol | `punderworks.protocol` | 20620–20639 | 224–227 | Safety stop, controller heartbeat, app descriptor query |
+| Serial (bridge) | `punderworks.serial` | 20640–20659 | 228–231 | Data, credits, port config |
+| Command | `punderworks.command` | 20660–20679 | 232–233 | Addressed text commands (`XX:` strings) |
+| Body | `punderworks.body` | 20680–20699 | 234–235 | |
+| Wireless (WirelessCAN) | `punderworks.wireless` | 20700–20719 | 236–237 | Link stats |
+| Reserved | | 20720–20789, 20800–20999 | 200–209, 238–239, 243–255 | Assigned through `docs/ids.md` by PR |
+
+Arbitration only compares type IDs between frames of the same priority, so these blocks don't
+order anything. Urgency comes from the priority field. Safety stop goes at priority 8, or lower
+(more urgent) if you want it to beat DPS events.
+
+## Later (designed here before code)
+
+- **Firmware update.** The standard DroneCAN flow:
+  1. Amidala sends `file.BeginFirmwareUpdate`.
+  2. The target pulls the image with `file.Read`, served by Amidala together with `file.GetInfo`,
+     and publishes NodeStatus mode SOFTWARE_UPDATE meanwhile.
+  3. Amidala checks the result with GetNodeInfo.
+
+  ESP32 targets write their inactive OTA slot, with rollback. The STM32 bridge needs its own CAN
+  bootloader. Devices behind a bridge are never flashed over CAN.
+- **App descriptor:** a fixed-layout struct in every image:
+  - magic;
+  - board name;
+  - compatible hardware versions;
+  - firmware version;
+  - size;
+  - CRC.
+
+  Amidala reads it from the file before sending BeginFirmwareUpdate and refuses a mismatch.
+- **`punderworks.serial`** for the bridge: data with sequence numbers, credit-based flow control,
+  and port configuration.
+- **Addressed text command:** carries Amidala's existing `XX:` command strings to the body
+  controller and similar boards.
+- **Safety:** a safety-stop broadcast, plus a timeout on Amidala's heartbeat (its NodeStatus) for
+  boards that move things. A board stops when the heartbeat goes quiet.
+
+## Decisions log
+
+| Decision | Status |
+|---|---|
+| One library for all C/C++ boards; DPS takes only DSDL | Decided |
+| Standard DroneCAN firmware update; no flashing behind a bridge | Decided |
+| Static node IDs (Amidala 10, DPS 60 + circuit) | Decided |
+| Priorities 8 / 16 / 24 | Decided |
+| License: MIT, like libcanard and the DroneCAN DSDL | Decided |
+| Standard bit timing: 1 Mbit/s, 80 % sample point | Decided |
+| Vendor ID blocks ([`docs/ids.md`](ids.md)) | Decided |
