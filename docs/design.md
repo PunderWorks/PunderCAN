@@ -224,6 +224,8 @@ using BridgeNode  = StaticNode<1024, 4, 8, 2>;
   config fix.
 - **Request client:** `Client::call(dest, sig, id, payload, len, prio, tries, timeoutMs, cb, ctx)`.
   - Every (destination, service) pair gets its own transfer ID.
+  - `tries` defaults to 1: no retry. Pass more only for idempotent reads, never for writes or
+    commands (see requirement 6 below).
   - A retry is sent with a new transfer ID and forgets the old one, so a late reply to an earlier
     try is ignored, as in Amidala today.
   - The callback runs once, with the response or a timeout.
@@ -258,6 +260,12 @@ From the Amidala session, checked against `DpsCanLink` and `test_dps_can.cpp`:
    boards. A `Subscription` carries an optional `bool (*acceptFrom)(void *ctx, uint8_t source)`
    that is called from libcanard's accept callback. It returns false to drop the transfer before
    any frames are reassembled, which saves pool space.
+6. **Retries are per call and off by default.** Only idempotent reads are retried: GetNodeInfo,
+   GetBatteryPreset by index, and param GetSet reads by index. Writes are sent once: param set,
+   ExecuteOpcode SAVE/ERASE, RestartNode and `punderworks.power.Command`. Resending a RESTORE or
+   ERASE whose first reply was merely late would run it twice. PowerManager times writes out and
+   tells the user. So `tries` on `Client::call` defaults to 1, and a caller passes more only for
+   a read that is safe to repeat.
 
 ### What stays in Amidala
 
