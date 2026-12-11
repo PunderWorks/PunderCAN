@@ -10,6 +10,7 @@
 #include "punder_can/esp32/esp32_ota.h"
 #include "punder_can/esp32/esp32_twai_bus.h"
 #include "punder_can/image_confirmer.h"
+#include "punder_can/safety.h"
 #include "punder_can/updatee.h"
 #include "punder_can/static_node.h"
 
@@ -19,6 +20,7 @@ static const int TX_PIN = 5;
 static const int RX_PIN = 4;
 static const uint8_t NODE_ID = 100;
 static const uint8_t HW_MINOR = 0;  // this board's hardware revision
+static const uint8_t CONTROLLER_ID = 10;  // Amidala's node ID (a setting)
 
 // This image's app descriptor: board name, hardware 1.0-1.255, version
 // 0.1.0. Amidala reads it from the image before offering an update, and
@@ -36,11 +38,22 @@ static Esp32BootState bootState;
 static Updatee updatee;
 static ImageConfirmer confirmer;
 
+// Safety stop: this board's motion (here, "other") runs only while Amidala's
+// permit is fresh and doesn't stop it.
+static SafetyMonitor safetyMonitor;
+
+static void onSafety(void *, uint8_t stopped, uint8_t reason) {
+  if (stopped) Serial.printf("safety: stopped (reason %u)\n", reason);  // abort motion here
+  else Serial.println("safety: motion allowed");
+}
+
 void setup() {
   Serial.begin(115200);
 
   confirmer.begin(bootState, millis());
   updatee.attach(node, otaSink);
+  safetyMonitor.attach(node, CONTROLLER_ID, safety::kOther);
+  safetyMonitor.setListener(onSafety, nullptr);
 
   Esp32TwaiConfig cfg;
   cfg.txPin = TX_PIN;
@@ -62,6 +75,7 @@ void loop() {
   node.tick(now);
   updatee.tick(now);
   confirmer.tick(node, now);
+  safetyMonitor.tick(now);
 
   static uint32_t lastPrint = 0;
   if (now - lastPrint >= 5000) {
