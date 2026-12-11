@@ -33,6 +33,16 @@ public:
   virtual bool finish(uint8_t sourceNode) = 0;
   virtual void abort() = 0;
   virtual void restart() = 0;  // into the selected image; doesn't return on hardware
+
+  // Called once BeginFirmwareUpdate is answered OK. A sink that hands
+  // updates to a bootloader (handoff.h) records the source and path and
+  // returns true: the Updatee then restarts instead of reading the image.
+  virtual bool handoff(uint8_t source, const uint8_t *path, uint8_t pathLen) {
+    (void)source;
+    (void)path;
+    (void)pathLen;
+    return false;
+  }
 };
 
 class Updatee {
@@ -60,6 +70,7 @@ public:
     kWrongBoard,    // the descriptor is for another board or hardware
     kSinkFailed,    // begin or write failed
     kImageInvalid,  // finish (the platform's own check) failed
+    kHandedOff,     // handed to the bootloader; restarting into it
   };
 
   // Optional. Called on BeginFirmwareUpdate: nullptr to accept, or why not
@@ -69,6 +80,11 @@ public:
   // Registers the BeginFirmwareUpdate handler. Call once at boot, before
   // start(). False if the node's subscription table is full.
   bool attach(Node &node, FirmwareSink &sink);
+  // Starts an update with no BeginFirmwareUpdate request: the bootloader,
+  // given a HandoffRecord. Call after Node::start(); GetInfo goes out once
+  // the node is online (it is retried for kSendRetryMs). False if an update
+  // is already running or the path is empty or too long.
+  bool startFrom(uint8_t source, const uint8_t *path, uint8_t pathLen);
   void setBusyCheck(BusyCheck check, void *ctx) {
     fBusy = check;
     fBusyCtx = ctx;
@@ -91,6 +107,7 @@ private:
   static void onInfo(void *ctx, Node &node, CallStatus st, const CanardRxTransfer *t);
   static void onRead(void *ctx, Node &node, CallStatus st, const CanardRxTransfer *t);
   void respondBegin(const CanardRxTransfer &t, uint8_t error, const char *message);
+  void beginUpdate(uint8_t source, const uint8_t *path, uint8_t pathLen);
   bool sendWanted();
   void gotChunk();
   void finishImage();

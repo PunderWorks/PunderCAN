@@ -1122,8 +1122,14 @@ bootloader's 1.5 s listening phase).
   the STM32), with a small table-free CRC-32.
 - `bootDecision()`: given the handoff record and the application's check, what the bootloader
   does: run the app, update, or stay in maintenance.
-- `HandoffSink`: the application's `FirmwareSink` that writes the handoff record and resets.
-- `Updater`: the restart-before-first-read handoff.
+- `HandoffSink`: the application's `FirmwareSink` that writes the handoff record and resets,
+  through a `FirmwareSink::handoff()` hook the Updatee calls once it has answered OK (other sinks
+  keep the default, which reads the image as before).
+- `Updatee::startFrom()`: the bootloader starts the update from the record, with no request.
+- `Updater`: the restart-before-first-read handoff, once per update; a second restart before any
+  read is a crash. As with every restart, Amidala sees it only if the uptime in the new NodeStatus
+  is below the last one, so a bootloader that finished in under a second or two would look like a
+  board that never restarted. A real image takes several seconds.
 - `scripts/stamp_image.py`, tested, and `scripts/count_descriptors.py` taught to report the stamp.
 
 ## Decisions log

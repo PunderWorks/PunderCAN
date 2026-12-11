@@ -77,6 +77,9 @@ public:
   const AppDescriptor &descriptor() const { return fDesc; }
   uint32_t size() const { return fSize; }
   uint32_t sent() const { return fSent; }        // bytes the target has read
+  // A target that restarted before reading anything handed the update to
+  // its bootloader (the STM32 bridge); the update carries on.
+  bool handedOff() const { return fHandoffs != 0; }
   const char *refusal() const { return fRefusal; }  // with kRefused
   static const char *stateName(State s);
   static const char *resultName(Result r);
@@ -87,6 +90,7 @@ private:
   void onTargetEvent(const NodeInfo &info, NodeEvent ev);
   void verify(const NodeInfo &info);
   bool isNew(const NodeInfo &n) const;
+  void noteReads();
   void endTransfer();
   void finish(Result r);
 
@@ -101,6 +105,8 @@ private:
   uint32_t fOldVcs = 0;
   uint32_t fSize = 0;
   uint32_t fSent = 0;
+  bool fReadSeen = false;    // the target has read the image at least once
+  uint8_t fHandoffs = 0;     // restarts before the first read (STM32 bootloader)
   uint32_t fLastReadMs = 0;  // or when reading may start
   uint32_t fBeganMs = 0;
   uint32_t fRestartMs = 0;

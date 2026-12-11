@@ -5,17 +5,37 @@ followed by layout 1 and a NUL-terminated, non-empty board name.
 
 Usage: scripts/count_descriptors.py IMAGE [--expect N]
 
-Prints each descriptor found. With --expect, exits 1 unless exactly N were
-found (CI checks an example image has exactly one: the linker kept it, and
-the scanner's own code didn't add a second magic).
+Prints each descriptor found, and its stamp if scripts/stamp_image.py
+stamped the image (the STM32 bridge's). With --expect, exits 1 unless
+exactly N were found (CI checks an example image has exactly one: the linker
+kept it, and the scanner's own code didn't add a second magic).
 """
 
 import argparse
 import struct
 import sys
+import zlib
 
 MAGIC = b"PWAppDsc"
 SIZE = 80
+RESERVED = 20         # offset of reserved[0..2] in the descriptor
+STAMP = 0x53544D50    # reserved[2] of a stamped descriptor: "STMP"
+
+
+def stamp_status(data, off):
+    """None if the descriptor at `off` isn't stamped, else (size, crc, ok):
+    ok if the image is that size and its CRC-32, with reserved[0] and
+    reserved[1] read as 0, matches."""
+    size, crc, mark = struct.unpack_from("<III", data, off + RESERVED)
+    if mark != STAMP:
+        return None
+    ok = size == len(data) and image_crc(data, off) == crc
+    return size, crc, ok
+
+
+def image_crc(data, off):
+    a = off + RESERVED
+    return zlib.crc32(bytes(data[:a]) + bytes(8) + bytes(data[a + 8:]))
 
 
 def descriptors(data):
@@ -28,9 +48,14 @@ def descriptors(data):
             (vcs,) = struct.unpack_from("<I", d, 16)
             board = d[32:80]
             if layout == 1 and board[0] != 0 and b"\0" in board:
-                out.append((i, board.split(b"\0")[0].decode(errors="replace"),
-                            f"hw {hw_major}.{hw_min}-{hw_max}", f"sw {sw_major}.{sw_minor}.{sw_patch}",
-                            f"vcs {vcs:08x}"))
+                fields = [board.split(b"\0")[0].decode(errors="replace"),
+                          f"hw {hw_major}.{hw_min}-{hw_max}", f"sw {sw_major}.{sw_minor}.{sw_patch}",
+                          f"vcs {vcs:08x}"]
+                st = stamp_status(data, i)
+                if st:
+                    size, crc, ok = st
+                    fields.append(f"stamped size {size} crc {crc:08x} ({'ok' if ok else 'BAD'})")
+                out.append((i, *fields))
         i = data.find(MAGIC, i + 1)
     return out
 

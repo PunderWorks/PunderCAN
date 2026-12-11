@@ -79,6 +79,8 @@ Updater::Result Updater::start(uint8_t target, ImageSource &image, uint32_t nowM
   fOldVcs = n->vcsCommit;
   fSize = image.size();
   fSent = 0;
+  fReadSeen = false;
+  fHandoffs = 0;
   fSawUpdating = false;
   fRechecking = false;
   fRefusal[0] = '\0';
@@ -116,6 +118,17 @@ void Updater::onTargetEvent(const NodeInfo &info, NodeEvent ev) {
   bool transferring = fState == State::kTransferring || fState == State::kRestarting;
   switch (ev) {
   case NodeEvent::kRestarted:
+    noteReads();
+    if (fState == State::kTransferring && !fReadSeen && fHandoffs == 0) {
+      // The application handed the update to its bootloader (docs/design.md,
+      // "STM32 bridge CAN bootloader"): keep serving, and give the bootloader
+      // the whole kNoReadMs from now. Only once: a second restart is a crash.
+      fHandoffs++;
+      fLastReadMs = fNode->nowMs();
+      fBeganMs = fNode->nowMs();
+      fSawUpdating = false;
+      break;
+    }
     if (transferring || fState == State::kSettling) {
       fRechecking = fState == State::kSettling;
       if (transferring) endTransfer();
@@ -165,11 +178,7 @@ void Updater::tick(uint32_t nowMs) {
   switch (fState) {
   case State::kTransferring:
   case State::kRestarting: {
-    const FileServer::Stats &s = fServer->stats();
-    if (s.lastClient == fTarget && s.lastReadMs && s.lastReadMs != fLastReadMs) {
-      fLastReadMs = s.lastReadMs;
-      if (s.lastEnd > fSent) fSent = s.lastEnd;
-    }
+    noteReads();
     if (fState == State::kTransferring && fSent >= fSize) fState = State::kRestarting;
     uint32_t limit = fState == State::kTransferring ? kNoReadMs : kBackMs;
     if (nowMs - fLastReadMs >= limit) finish(fState == State::kTransferring ? Result::kNoReads : Result::kNotBack);
@@ -183,6 +192,16 @@ void Updater::tick(uint32_t nowMs) {
     break;
   default:
     break;
+  }
+}
+
+// Picks up the target's latest file.Read from the server's stats.
+void Updater::noteReads() {
+  const FileServer::Stats &s = fServer->stats();
+  if (s.lastClient == fTarget && s.lastReadMs && s.lastReadMs != fLastReadMs) {
+    fLastReadMs = s.lastReadMs;
+    fReadSeen = true;
+    if (s.lastEnd > fSent) fSent = s.lastEnd;
   }
 }
 
