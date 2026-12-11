@@ -44,6 +44,7 @@ public:
     uint32_t txQueueFull = 0;   // transfers libcanard couldn't queue (pool full)
     uint32_t busRefused = 0;    // times CanBus::send refused a frame (offered again later)
     uint32_t rxTransfers = 0;
+    uint32_t rxOutOfMemory = 0; // frames dropped because the pool was full (their transfer is lost)
     uint32_t tableFull = 0;     // a new node found no free or offline slot
     uint32_t idConflicts = 0;
     uint32_t ownIdEchoes = 0;   // frames with our source ID that weren't a conflict
@@ -98,6 +99,19 @@ public:
   const NodeInfo &nodeAt(uint8_t i) const { return fSlots[i].info; }
 
   const Stats &stats() const { return fStats; }
+
+  // libcanard's pool, in blocks of CANARD_MEM_BLOCK_SIZE (32) bytes: every
+  // queued frame takes one, and so does each part of a multi-frame
+  // transfer being received. Size PoolBytes from `peak` after a stress run.
+  struct PoolStats {
+    uint16_t capacity = 0;
+    uint16_t used = 0;
+    uint16_t peak = 0;
+  };
+  PoolStats poolStats() const;
+  uint16_t poolFree() const;
+  // Frames (and so tx pool blocks) a transfer of `payloadLen` bytes takes.
+  static uint16_t framesFor(uint16_t payloadLen);
 
 protected:
   struct Storage {

@@ -333,7 +333,8 @@ template <size_t PoolBytes, uint8_t MaxNodes, uint8_t MaxSubs, uint8_t MaxListen
 class StaticNode : public Node { /* arrays sized by the parameters */ };
 
 using AmidalaNode = StaticNode<4096, 16, 24, 4, 16, 32, 16>;
-using SmallNode   = StaticNode<1024, 4, 8, 2, 2, 4, 8>;     // bridge, body controller
+using SmallNode   = StaticNode<1024, 8, 8, 2, 2, 4, 8>;     // body controller, dome
+using BridgeNode  = StaticNode<2048, 8, 12, 4, 4, 8, 8>;    // the STM32 bridge
 }
 ```
 
@@ -513,6 +514,15 @@ nano). The image was a minimal `main` with a `SmallNode`, start, onFrame and tic
 | **Node core + libcanard + the types it uses** | **≈ 11.0 KB** | **≈ 2.2 KB** |
 
 The `SmallNode` object is 2,216 B of RAM, of which 1,024 B is the pool, so it sits within budget.
+v0.3.1 doubled its node table to 8 rows (+528 B; a row holds a node's name and unique ID), since
+the bus already has five boards and a full table can't track a newcomer. The bridge uses
+`BridgeNode` instead: a 2 KB pool for serial traffic both ways and 8 rows, about 3.9 KB in all.
+
+The pool is shared: each queued frame takes a block, and so does every (source, type) libcanard
+is receiving from (its receive state stays allocated until stale transfers are cleaned up, every
+second). `Node::poolStats()` reports capacity, use and peak; `Node::Stats::rxOutOfMemory` counts
+frames dropped because no block was free, which loses their transfer. Size a board's pool from
+the peak under its heaviest traffic.
 GetNodeInfo answers and replies use a stack-allocated `uavcan_protocol_GetNodeInfoResponse` of
 about 380 B: size the bridge's stack for it. `scripts/size_m0.sh` measures this, and CI's
 "Cortex-M0+ Size Report" job prints it on every PR (report only).
@@ -1045,6 +1055,10 @@ or a serial line that used to run through the WCB. Bytes from the device's TX re
 - **Loss.** Frames aren't resent. A gap in `seq` is counted as lost data, so a host can resync its
   own protocol (most device protocols are line-based and recover by themselves). Credit prevents
   the overflow that would otherwise be the common loss.
+- **Pool reserve.** On a busy bus, queued frames wait in libcanard's pool, and a full Data message
+  is 10 of them. The bridge and host send Data only while `serial::kPoolReserve` (8 blocks, 256 B)
+  stays free beyond it, so a serial stream never starves NodeStatus, Credit, answers or
+  reception. Held Data goes once frames drain (`poolWaits` counts the waits).
 - **Priority 16** for Data and Credit, 24 for Configure.
 
 ### Code

@@ -7,6 +7,7 @@
 
 #include <punderworks.power.Command.h>
 #include <punderworks.power.Event.h>
+#include <punderworks.serial.Data.h>
 #include <uavcan.protocol.GetNodeInfo.h>
 #include <uavcan.protocol.NodeStatus.h>
 
@@ -897,6 +898,64 @@ static void test_long_names_are_cut_and_unknown_commit_is_left_out() {
   TEST_ASSERT_EQUAL_size_t(80, strlen(p.a.find(61)->name));
 }
 
+static void test_frames_for_a_payload() {
+  TEST_ASSERT_EQUAL_UINT16(1, Node::framesFor(0));
+  TEST_ASSERT_EQUAL_UINT16(1, Node::framesFor(7));
+  TEST_ASSERT_EQUAL_UINT16(2, Node::framesFor(8));   // + CRC: 10 bytes
+  TEST_ASSERT_EQUAL_UINT16(2, Node::framesFor(12));  // 14 bytes, exactly two
+  TEST_ASSERT_EQUAL_UINT16(3, Node::framesFor(13));
+  TEST_ASSERT_EQUAL_UINT16(10, Node::framesFor(68));  // a full serial.Data
+}
+
+namespace {
+void onAny(void *ctx, Node &, const CanardRxTransfer &) { (*static_cast<int *>(ctx))++; }
+}  // namespace
+
+// A pool filled by frames the bus won't take leaves no room to receive: the
+// lost transfer is counted, and the pool's peak shows it.
+static void test_a_full_pool_drops_and_counts_received_transfers() {
+  SimBus bus;
+  TestNode sender;
+  StaticNode<256, 2, 2, 2, 2, 4, 4> small;  // 8 blocks
+  int got = 0;
+  Subscription sub;
+  sub.dataTypeId = PUNDERWORKS_SERIAL_DATA_ID;
+  sub.signature = PUNDERWORKS_SERIAL_DATA_SIGNATURE;
+  sub.handler = onAny;
+  sub.ctx = &got;
+  TEST_ASSERT_TRUE(small.subscribe(sub));
+  sender.start(20, bus.attach(sender), kT0);
+  CanBus *ps = bus.attach(small);
+  small.start(21, ps, kT0);
+  bus.run(kT0, kOnlineAt + 100);
+  TEST_ASSERT_EQUAL_UINT16(8, small.poolStats().capacity);
+  // libcanard keeps a receive-state block per (source, type) it has heard
+  // from, until it cleans up stale transfers: some blocks are always in use.
+  TEST_ASSERT_TRUE(small.poolFree() < 8);
+  TEST_ASSERT_EQUAL_UINT16(8 - small.poolStats().used, small.poolFree());
+
+  uint8_t payload[40] = {};
+  uint8_t tid = 0;
+  TEST_ASSERT_TRUE(sender.broadcast(PUNDERWORKS_SERIAL_DATA_SIGNATURE, PUNDERWORKS_SERIAL_DATA_ID, &tid, 16,
+                                    payload, sizeof(payload)));
+  bus.deliver(kOnlineAt + 110);
+  TEST_ASSERT_EQUAL(1, got);
+  TEST_ASSERT_EQUAL_UINT32(0, small.stats().rxOutOfMemory);
+
+  // The small node's own frames fill its pool while its bus refuses them.
+  bus.refuse(ps, true);
+  uint8_t own = 0;
+  while (small.broadcast(PUNDERWORKS_SERIAL_DATA_SIGNATURE, PUNDERWORKS_SERIAL_DATA_ID, &own, 16, payload, 10)) {
+  }
+  TEST_ASSERT_TRUE(small.poolFree() < 2);
+  TEST_ASSERT_TRUE(sender.broadcast(PUNDERWORKS_SERIAL_DATA_SIGNATURE, PUNDERWORKS_SERIAL_DATA_ID, &tid, 16,
+                                    payload, sizeof(payload)));
+  bus.deliver(kOnlineAt + 120);
+  TEST_ASSERT_EQUAL(1, got);
+  TEST_ASSERT_TRUE(small.stats().rxOutOfMemory > 0);
+  TEST_ASSERT_EQUAL_UINT16(8, small.poolStats().peak);
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_start_rejects_bad_ids_and_null_bus);
@@ -933,5 +992,7 @@ int main(int, char **) {
   RUN_TEST(test_a_silent_node_is_asked_again_after_it_restarts);
   RUN_TEST(test_retry_waits_for_room_in_the_pool);
   RUN_TEST(test_a_retry_that_never_gets_room_times_out);
+  RUN_TEST(test_frames_for_a_payload);
+  RUN_TEST(test_a_full_pool_drops_and_counts_received_transfers);
   return UNITY_END();
 }

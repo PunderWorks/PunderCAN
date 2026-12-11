@@ -529,6 +529,108 @@ static void test_tables_have_limits() {
   TEST_ASSERT_FALSE(h.add(l4));
 }
 
+// ---- The bridge's pool under load
+
+namespace {
+// The bridge as it will ship, a BridgeNode, not the test rigs' nodes.
+template <typename HostNode>
+struct LoadRigT {
+  SimBus bus;
+  HostNode amidala;
+  CanBus *pHost;
+  BridgeNode bridgeNode;
+  CanBus *pBridge;
+  FakeUart uart;
+  uint8_t rxBuf[256];
+  uint8_t txBuf[256];
+  SerialBridgePort port{0, rxBuf, sizeof(rxBuf), txBuf, sizeof(txBuf), uart};
+  SerialBridge bridge;
+  uint8_t linkBuf[1024];
+  SerialLink link{kBridge, 0, linkBuf, sizeof(linkBuf)};
+  SerialHost host;
+  Received got;
+  uint32_t now = kOnlineAt + 100;
+
+  LoadRigT() {
+    TEST_ASSERT_TRUE(bridge.attach(bridgeNode));
+    TEST_ASSERT_TRUE(bridge.add(port));
+    TEST_ASSERT_TRUE(host.attach(amidala));
+    TEST_ASSERT_TRUE(host.add(link));
+    link.setReceiver(Received::on, &got);
+    pHost = bus.attach(amidala);
+    amidala.start(kAmidala, pHost, kT0);
+    pBridge = bus.attach(bridgeNode);
+    bridgeNode.start(kBridge, pBridge, kT0);
+    bus.run(kT0, now);
+    TEST_ASSERT_TRUE(link.configure(115200, 0, nullptr, nullptr) != 0);
+    run(10);
+  }
+  void run(uint32_t ms) {
+    for (uint32_t i = 0; i < ms; i++) {
+      now++;
+      bridge.tick(now);
+      host.tick(now);
+      bus.step(now);
+    }
+  }
+};
+typedef LoadRigT<TestNode> LoadRig;
+}  // namespace
+
+// The bus is busy (the bridge's CAN controller is full) for 200 ms while
+// the device streams at 115200 baud and the host keeps writing. The bridge
+// must keep room to receive and to send its own frames; device bytes it
+// can't buffer meanwhile are counted, not silently lost.
+static void test_bridge_keeps_room_to_receive_when_the_bus_is_busy() {
+  LoadRig r;
+  std::string fromHost = pattern(200);
+  r.link.write((const uint8_t *)fromHost.data(), (uint16_t)fromHost.size());
+  r.bus.refuse(r.pBridge, true);
+  std::string stream = pattern(12);
+  for (int ms = 0; ms < 200; ms++) {
+    r.port.onUartRx((const uint8_t *)stream.data(), 12, r.now);  // ~11.5 KB/s
+    r.run(1);
+  }
+  r.bus.refuse(r.pBridge, false);
+  std::string out;
+  for (int i = 0; i < 200 && out.size() < fromHost.size(); i++) {
+    r.run(5);
+    uint8_t b[64];
+    out.append((const char *)b, r.port.nextUartTx(b, sizeof(b)));
+  }
+  r.run(50);
+  // Nothing else the bridge had to send (NodeStatus, Credit) was turned
+  // away, and nothing it received was dropped.
+  TEST_ASSERT_EQUAL_UINT32(0, r.bridgeNode.stats().txQueueFull);
+  TEST_ASSERT_TRUE(r.bridgeNode.poolStats().peak < r.bridgeNode.poolStats().capacity);
+  TEST_ASSERT_EQUAL_UINT32(0, r.bridgeNode.stats().rxOutOfMemory);
+  TEST_ASSERT_EQUAL_UINT32(0, r.port.stats().lost);
+  TEST_ASSERT_EQUAL_STRING(fromHost.c_str(), out.c_str());
+  // Every device byte is either delivered or counted as dropped.
+  TEST_ASSERT_EQUAL_UINT32(200 * 12, r.got.bytes.size() + r.port.stats().rxFull);
+  TEST_ASSERT_EQUAL_UINT32(0, r.link.stats().lost);
+  TEST_ASSERT_TRUE(r.bridge.stats().poolWaits > 0);  // the reserve did the work
+}
+
+// The same on the host's side: a host with a small pool keeps its reserve.
+static void test_host_keeps_room_when_the_bus_is_busy() {
+  LoadRigT<SmallNode> r;
+  r.bus.refuse(r.pHost, true);
+  std::string out = pattern(256);
+  r.link.write((const uint8_t *)out.data(), 256);
+  r.run(20);
+  TEST_ASSERT_EQUAL_UINT32(0, r.amidala.stats().txQueueFull);
+  TEST_ASSERT_TRUE(r.host.stats().poolWaits > 0);
+  r.bus.refuse(r.pHost, false);
+  std::string got;
+  for (int i = 0; i < 100 && got.size() < out.size(); i++) {
+    r.run(5);
+    uint8_t b[64];
+    got.append((const char *)b, r.port.nextUartTx(b, sizeof(b)));
+  }
+  TEST_ASSERT_EQUAL_STRING(out.c_str(), got.c_str());
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_ring_wraps_and_fills);
@@ -551,5 +653,7 @@ int main(int, char **) {
   RUN_TEST(test_host_notices_a_lost_bridge);
   RUN_TEST(test_refused_sends_are_retried);
   RUN_TEST(test_tables_have_limits);
+  RUN_TEST(test_bridge_keeps_room_to_receive_when_the_bus_is_busy);
+  RUN_TEST(test_host_keeps_room_when_the_bus_is_busy);
   return UNITY_END();
 }

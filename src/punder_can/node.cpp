@@ -73,6 +73,27 @@ void Node::stop() {
   fBus = nullptr;
 }
 
+Node::PoolStats Node::poolStats() const {
+  CanardPoolAllocatorStatistics s = canardGetPoolAllocatorStatistics(const_cast<CanardInstance *>(&fCanard));
+  PoolStats p;
+  p.capacity = s.capacity_blocks;
+  p.used = s.current_usage_blocks;
+  p.peak = s.peak_usage_blocks;
+  return p;
+}
+
+uint16_t Node::poolFree() const {
+  PoolStats p = poolStats();
+  return (uint16_t)(p.capacity - p.used);
+}
+
+// One frame holds 7 payload bytes plus the tail byte; a multi-frame
+// transfer adds a 2-byte CRC.
+uint16_t Node::framesFor(uint16_t payloadLen) {
+  if (payloadLen <= 7) return 1;
+  return (uint16_t)((payloadLen + 2 + 6) / 7);
+}
+
 uint32_t Node::uptimeS() const {
   if (fState == State::kOff) return 0;
   return (uint32_t)((fClock.now() - 1) / 1000000u);
@@ -86,7 +107,7 @@ void Node::onFrame(const CanardCANFrame &frame, uint32_t nowMs) {
   uint64_t usec = fClock.advance(nowMs);
   if (!(frame.id & CANARD_CAN_FRAME_EFF)) return;  // DroneCAN uses 29-bit IDs only
   if (ownFrame(frame)) return;
-  canardHandleRxFrame(&fCanard, &frame, usec);
+  if (canardHandleRxFrame(&fCanard, &frame, usec) == -CANARD_ERROR_OUT_OF_MEMORY) fStats.rxOutOfMemory++;
   flush();
 }
 
