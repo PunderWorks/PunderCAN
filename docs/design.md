@@ -641,7 +641,7 @@ Arbitration only compares type IDs between frames of the same priority, so these
 order anything. Urgency comes from the priority field. Safety stop goes at priority 8, or lower
 (more urgent) if you want it to beat DPS events.
 
-## Firmware update (designed; code in PRs 6–8)
+## Firmware update (done: PRs 6–9, v0.2.0)
 
 The standard DroneCAN v0 flow, with Amidala as the only file server. The design is split so
 every decision is in hardware-agnostic code, tested natively; the ESP32 OTA calls sit in a thin
@@ -918,7 +918,7 @@ Only Amidala serves images; the STM32 bridge never does.
    - `busy()` stays true until the update is done, settling included: Amidala blocks its own OTA
      and restart while it is. It uses one of the node's listener slots.
 
-## Safety stop (designed; code in PR S)
+## Safety stop (done: #11, v0.3.0)
 
 Boards that move things (the body controller's doors and arms, a dome or periscope board, any
 future drive board) must stop when Amidala says so, and also when Amidala stops saying anything.
@@ -975,7 +975,7 @@ boot until it has heard a permit.
   motion from inside the receive path or the tick, without polling), and again when it's allowed.
   It also counts permits, stops and timeouts for the board's status page.
 
-## Text commands (designed; code in PR T)
+## Text commands (done: #12, v0.3.0)
 
 Amidala already drives the body controller, the dome and other boards with short text commands
 (`BD:STOP`, `BD:TOPARMPCT50`, `:OP01`), sent today over serial, through the WCB. Over CAN the same
@@ -1011,7 +1011,7 @@ uint8[<=100] reply       # optional text answer, for queries
   once, and decodes the answer for the callback. A fixed table of 8 slots holds each call's
   callback, so up to 8 commands can wait for answers at once, with no heap.
 
-## Serial bridging (designed; code in PR B)
+## Serial bridging (done: #13, v0.3.0)
 
 DroidCANBridge (STM32C092) puts a serial device on the bus: a board that only speaks serial,
 or a serial line that used to run through the WCB. Bytes from the device's TX reach a host node
@@ -1060,7 +1060,7 @@ or a serial line that used to run through the WCB. Bytes from the device's TX re
   and ignores a Credit for messages it hasn't sent in this session.
 - A node holds one subscription per type, so a node is a bridge or a host, not both.
 
-## STM32 bridge CAN bootloader (designed; core code in PR L)
+## STM32 bridge CAN bootloader (core done: #14, v0.3.0)
 
 The ESP32 boards update into a spare slot and roll back. The STM32C092FC (256 KB flash in 2 KB
 pages) has room for two slots, but not a second copy of its own vector table without help,
