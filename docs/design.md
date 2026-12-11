@@ -147,90 +147,232 @@ Why not a git submodule:
 The copy keeps DPS self-contained and builds offline. The CI diff gives the same guarantee as a
 submodule: DPS can't drift from PunderCAN unnoticed.
 
-This is a DPS change, for the DPS session to make once PR 2 is merged.
+DPS adopted this in [DroidPowerSense #40](https://github.com/PunderWorks/DroidPowerSense/pull/40), pinned to PunderCAN `709cd5b`.
 
 ## Node core (PR 3)
 
-### API sketch
+### API
+
+Status: implemented in PR 3, after review by the Amidala session. The headers in
+`src/punder_can/` are authoritative; this is their outline.
 
 ```cpp
 namespace punder_can {
 
-// Anything that can put a frame on the bus.
+// ---- Bus ---------------------------------------------------------------------
+
+// Anything that can put a frame on the bus: Esp32TwaiBus, the bridge's FDCAN
+// adapter, SimBus in tests.
 class CanBus {
 public:
   virtual ~CanBus() {}
-  // Non-blocking. False when it can't take the frame now; it is offered again later.
+  // Non-blocking. False when it can't take the frame now; the node offers it
+  // again on the next flush.
   virtual bool send(const CanardCANFrame &frame) = 0;
 };
 
+// ---- Identity ----------------------------------------------------------------
+
 struct Identity {
-  const char *name;            // "com.punderworks.amidala"
-  uint8_t swMajor, swMinor;
-  uint32_t vcsCommit;          // 0 if unknown
-  uint8_t hwMajor, hwMinor;
-  uint8_t uniqueId[16];        // from eFuse MAC / STM32 UID
+  const char *name = "";        // "com.punderworks.amidala", at most 80 chars
+  uint8_t swMajor = 0, swMinor = 0;
+  uint32_t vcsCommit = 0;       // 0: unknown
+  uint8_t hwMajor = 0, hwMinor = 0;
+  uint8_t uniqueId[16] = {0};   // eFuse MAC / STM32 UID, zero-padded
 };
 
-// One entry per transfer kind a feature handles.
+// ---- Receiving ---------------------------------------------------------------
+
+// A feature registers one Subscription per broadcast or request type it
+// handles. Responses never need one: they go to the Client call that asked.
 struct Subscription {
-  CanardTransferType type;     // broadcast, request or response
+  CanardTransferType type;      // CanardTransferTypeBroadcast or ...Request
   uint16_t dataTypeId;
   uint64_t signature;
-  void (*handler)(void *ctx, Node &node, CanardRxTransfer &t);
+  // Decode `t` before returning and never keep it: libcanard frees a
+  // multi-frame transfer's buffers when the callback returns.
+  void (*handler)(void *ctx, Node &node, const CanardRxTransfer &t);
   void *ctx;
-  // The handler must decode `t` before it returns and never keep the pointer:
-  // libcanard frees a multi-frame transfer's buffers when the callback returns.
-  // Optional: called from libcanard's accept callback; false drops the transfer.
-  bool (*acceptFrom)(void *ctx, uint8_t sourceNodeId) = nullptr;
+  // Optional. Called from libcanard's accept callback, before any frame is
+  // stored: false drops the transfer (e.g. power messages from a node that
+  // isn't a DPS board).
+  bool (*acceptFrom)(void *ctx, const Node &node, uint8_t sourceId) = nullptr;
 };
 
-struct NodeInfo {               // one row of the node table
-  uint8_t id;                   // 0: free
-  uint8_t health, mode;
-  uint32_t uptimeS;
-  uint32_t lastSeenMs;
-  bool infoKnown;               // GetNodeInfo answered
-  char name[48];                // truncated GetNodeInfo name
-  uint8_t uniqueId[16];
-  uint8_t swMajor, swMinor, hwMajor, hwMinor;
-  uint32_t vcsCommit;
+// ---- Node table --------------------------------------------------------------
+
+struct NodeInfo {
+  uint8_t id = 0;               // 0: free slot
+  uint8_t health = 0, mode = 0;
+  uint16_t vendorStatus = 0;    // NodeStatus vendor_specific_status_code
+  uint32_t uptimeS = 0;
+  uint32_t lastSeenMs = 0;      // any transfer from it
+  bool online = false;          // heard within kOfflineMs
+  enum class Info : uint8_t { kUnknown, kAsking, kKnown, kNone } info = Info::kUnknown;
+  bool refreshing = false;      // kKnown, but re-asking after a restart or return; the
+                                // name and identity below are kept until the answer
+  char name[81] = {0};          // from GetNodeInfo, NUL-terminated
+  uint8_t uniqueId[16] = {0};
+  uint8_t swMajor = 0, swMinor = 0, hwMajor = 0, hwMinor = 0;
+  uint32_t vcsCommit = 0;
 };
+
+enum class NodeEvent : uint8_t {
+  kAppeared,    // first NodeStatus from this ID (or after its slot was reused)
+  kStatus,      // every NodeStatus: health, mode, vendorStatus, uptime updated
+  kIdentified,  // GetNodeInfo answered (again after every restart)
+  kNoInfo,      // GetNodeInfo unanswered after kInfoTries: name and identity cleared
+  kRestarted,   // uptime went backwards
+  kBackOnline,  // heard again after kOfflineMs of silence
+  kOffline,     // nothing for kOfflineMs
+};
+
+struct NodeListener {
+  void (*onEvent)(void *ctx, Node &node, const NodeInfo &info, NodeEvent ev);
+  void *ctx;
+};
+
+// ---- Requests ----------------------------------------------------------------
+
+struct CallSpec {
+  uint8_t dest;
+  uint8_t serviceId;
+  uint64_t signature;
+  uint8_t priority = CANARD_TRANSFER_PRIORITY_MEDIUM;   // 16
+  uint8_t tries = 1;            // >1 only for idempotent reads, never writes
+  uint32_t timeoutMs = 1000;    // per try
+};
+
+enum class CallStatus : uint8_t { kOk, kTimeout, kCancelled };
+
+// `response` is non-null only with kOk, and valid only during the callback.
+using CallCallback = void (*)(void *ctx, Node &node, CallStatus status, const CanardRxTransfer *response);
+
+using CallHandle = uint16_t;    // 0: not sent (no free slot, not online, payload too big to retry)
+
+class Client {
+public:
+  // Sends a request. The callback runs exactly once, unless the call is
+  // cancelled, in which case it runs with kCancelled. A call with tries > 1
+  // keeps a copy of the payload to resend, which must fit MaxRetryPayload.
+  // Every (dest, service) pair has its own transfer ID, and each try takes a
+  // new one, so a late reply to an earlier try, or to a call that timed out,
+  // is dropped.
+  CallHandle call(const CallSpec &spec, const uint8_t *payload, uint16_t len, CallCallback cb, void *ctx);
+  bool pending(CallHandle h) const;
+  void cancel(CallHandle h);
+};
+
+// ---- Node --------------------------------------------------------------------
 
 class Node {
 public:
   enum class State : uint8_t { kOff, kListening, kOnline, kIdConflict };
+  static constexpr uint32_t kStatusPeriodMs = 1000;
+  static constexpr uint32_t kListenMs = 1500;
+  static constexpr uint32_t kOfflineMs = 3000;
+  static constexpr uint8_t kInfoTries = 3;
 
-  bool start(uint8_t nodeId, CanBus *bus, uint32_t nowMs);   // enters kListening
+  void setIdentity(const Identity &id);
+
+  // Joins the bus as nodeId (1-125) after kListenMs of silence. Again with
+  // another ID to change it: start() calls stop() first. stop() forgets the
+  // node table, pending calls (their callbacks run with kCancelled) and
+  // transfer IDs; subscriptions and listeners stay registered.
+  bool start(uint8_t nodeId, CanBus *bus, uint32_t nowMs);
   void stop();
-  void onFrame(const CanardCANFrame &f, uint32_t nowMs);
+
+  // The firmware's loop: every received frame, then tick().
+  void onFrame(const CanardCANFrame &frame, uint32_t nowMs);
   void tick(uint32_t nowMs);
 
-  // Features
-  bool subscribe(const Subscription &s);                       // false when the table is full
-  bool broadcast(uint64_t sig, uint16_t id, uint8_t *tid, uint8_t prio,
+  // Registration, normally once at boot. False when the table is full.
+  bool subscribe(const Subscription &s);
+  bool listen(const NodeListener &l);
+
+  // Sending; false unless online, or when libcanard's pool is full.
+  bool broadcast(uint64_t signature, uint16_t dataTypeId, uint8_t *transferId, uint8_t priority,
                  const uint8_t *payload, uint16_t len);
-  bool respond(const CanardRxTransfer &req, uint64_t sig, uint16_t id,
-               const uint8_t *payload, uint16_t len);
+  bool respond(const CanardRxTransfer &request, uint64_t signature, const uint8_t *payload, uint16_t len);
   Client &client();
 
-  // Status
-  void setHealth(uint8_t h);  void setMode(uint8_t m);  void setVendorStatus(uint16_t v);
+  // Own status, published in NodeStatus and GetNodeInfo.
+  void setHealth(uint8_t h);
+  void setMode(uint8_t m);
+  void setVendorStatus(uint16_t v);
+
   State state() const;
-  const NodeInfo *nodes(uint8_t *count) const;
+  uint8_t nodeId() const;       // 0 when off
+  uint32_t nowMs() const;       // the time of the frame or tick being handled
+  uint32_t uptimeS() const;     // since start(), as published
+
   const NodeInfo *find(uint8_t id) const;
-  const NodeInfo *findByName(const char *name) const;   // first online match
-  Stats stats() const;   // dropped (pool full), rx transfers, conflicts
+  const NodeInfo *findByName(const char *name, uint8_t after = 0) const;  // online nodes, by ID order
+  uint8_t nodeCapacity() const;
+  const NodeInfo &nodeAt(uint8_t i) const;   // i < nodeCapacity(); id 0 = a free row
+
+  struct Stats {
+    uint32_t txQueueFull;       // broadcasts, responses or calls libcanard couldn't queue
+    uint32_t busRefused;        // frames CanBus::send refused (retried later)
+    uint32_t rxTransfers;
+    uint32_t tableFull;         // a new node found no free or offline slot
+    uint32_t idConflicts;
+    uint32_t ownIdEchoes;       // frames with our source ID that weren't a conflict
+  };
+  const Stats &stats() const;
+
+protected:
+  struct Storage;               // pointers and sizes, filled by StaticNode
+  explicit Node(const Storage &s);
 };
 
-// Storage sized at compile time; no heap.
-template <size_t PoolBytes, uint8_t MaxNodes, uint8_t MaxSubs, uint8_t MaxPending>
-class StaticNode : public Node { /* arrays */ };
+// All storage inside the object; no allocation. Placement new into
+// caller-provided memory (e.g. PSRAM) works.
+template <size_t PoolBytes, uint8_t MaxNodes, uint8_t MaxSubs, uint8_t MaxListeners,
+          uint8_t MaxPending, uint8_t MaxTransferIds, uint16_t MaxRetryPayload>
+class StaticNode : public Node { /* arrays sized by the parameters */ };
 
-using AmidalaNode = StaticNode<4096, 16, 24, 16>;
-using BridgeNode  = StaticNode<1024, 4, 8, 2>;
+using AmidalaNode = StaticNode<4096, 16, 24, 4, 16, 32, 16>;
+using SmallNode   = StaticNode<1024, 4, 8, 2, 2, 4, 8>;     // bridge, body controller
 }
 ```
+
+Design notes on the API:
+
+- **Responses route through the Client, not subscriptions.** For a response, libcanard's accept
+  callback asks the Client whether a call to that (source, service) is pending, and takes its
+  signature from there. A response nobody waits for is dropped before reassembly.
+- **Several calls to one (dest, service) can be pending at once**, for example a GetSet read by
+  index and a GetSet write to the same board, or SAVE and ERASE. Each send takes the next transfer
+  ID for that pair, and a response is matched to its call by (source, service, transfer ID).
+- **Transfer IDs** live in a fixed table keyed by (dest, service). When it's full, the
+  least-recently-used entry is reused and that pair starts again from 0. That's harmless:
+  receivers forget a transfer ID after about 2 s.
+- **Retry payloads:** a single-try call keeps no copy. A call with `tries > 1` keeps up to
+  `MaxRetryPayload` bytes, and `call()` refuses a bigger one. All of DpsCanLink's retried reads fit
+  in 16 bytes: GetNodeInfo 0, GetBatteryPreset 1, GetSet read by index about 4.
+- **Timeouts** are per try. After the last try the callback runs with `kTimeout`. A retry that
+  can't be queued (libcanard's pool is full, e.g. after a bus-off) waits up to one more timeout
+  for room, then the call ends with `kTimeout`, so a pool that stays full can't hold a slot
+  forever. For writes,
+  DpsCanLink passes PowerManager's step timeout, so the two time out together.
+- **Discovery is built in.** The core sends GetNodeInfo (3 tries) to every node that appears,
+  restarts or comes back. Features watch `kIdentified` and match on `name`. DpsCanLink no longer
+  sends GetNodeInfo itself.
+  - A try that can't be queued (libcanard's pool or the pending table is full) isn't counted. It
+    goes out again on a later tick, so only unanswered requests use up `kInfoTries`.
+  - On a restart or return, a node already `kKnown` keeps its name and identity, with
+    `refreshing` set, until a new answer replaces them or `kNoInfo` clears them. A DPS board's
+    BOOT event and first readings arrive before it answers GetNodeInfo again, and an `acceptFrom`
+    that checks the name must not drop them. A node that was `kNone` is asked again, since it may
+    have been reflashed.
+- **Receiving never stops.** In `kListening` and in `kIdConflict` the node still receives frames,
+  fills its table and dispatches broadcasts to subscriptions. A DPS LOW_BATT_CRITICAL event must
+  reach Amidala's safety policy even when Amidala can't transmit. Only sending stops: `broadcast`,
+  `respond` and `call` return false or 0, and GetNodeInfo requests go unanswered.
+- **Nodes heard while listening are asked once online.** DPS boards are usually on the bus before
+  Amidala starts, so every node that appeared during `kListening` gets its GetNodeInfo as soon as
+  the node goes `kOnline`.
 
 ### Behaviour
 
@@ -241,20 +383,30 @@ using BridgeNode  = StaticNode<1024, 4, 8, 2>;
 - **GetNodeInfo server:** always on. It answers from `Identity` and the current status.
 - **Node table:** filled from every NodeStatus. A new node, a node whose uptime went backwards, or one that comes back
   after `kOfflineMs` (3 s, three missed NodeStatus) gets a GetNodeInfo request (3 tries). The
-  table keeps the reply. When full, the slot quiet longest is reused. Features can register for
+  table keeps the reply. When it's full, a new node takes the slot of the node offline longest.
+  A node that is still online is never evicted. If every slot is online, the new node waits,
+  ignored, until a slot frees, and `tableFull` counts it. Features can register for
   "node appeared / restarted / went offline" events, which is how Amidala's DPS link finds
   `com.punderworks.droidpowersense` boards without its own discovery code.
 - **Listen before talk:** after `start()` the node stays silent for 1.5 s, which is longer than the
-  NodeStatus period. If it hears its own node ID in that time it goes to `kIdConflict` and never
-  transmits. Otherwise it goes `kOnline`.
-- **Conflict detection while online:** CAN controllers don't receive their own frames, so any
-  frame that carries our source ID means a second node uses it. The node then:
-  - stops transmitting;
+  NodeStatus period. A NodeStatus from its own node ID in that time means another node has it:
+  nothing we sent can be echoed back yet. The node then goes to `kIdConflict`. Otherwise it goes
+  `kOnline`.
+- **Conflict detection while online:** CAN controllers don't receive their own frames. But a
+  bridge or WirelessCAN pair that re-emits frames could hand ours back, so hearing our own source
+  ID isn't proof of a conflict by itself. Only a **NodeStatus from our ID whose uptime differs
+  from ours by more than 1 s** counts. An echo of our own NodeStatus carries our uptime. Every
+  other frame from our ID is ignored and counted in `ownIdEchoes`. On a conflict the node:
+  - stops transmitting (it keeps receiving);
   - sets `kIdConflict`;
   - counts the event.
 
-  The application decides what to do: Amidala shows it in the web UI, and DPS's equivalent is a
-  config fix.
+  It leaves `kIdConflict` only through `stop()` and `start()`. The application decides what to do:
+  Amidala shows it in the web UI, and DPS's equivalent is a config fix.
+- **Bridges must not echo.** A requirement on WirelessCAN and any other forwarder: never re-emit a
+  frame onto the bus it was received from, and never forward in a loop when three or more boards
+  bridge the same buses. The uptime rule above keeps a stray echo from taking a node off the bus,
+  but echoes still waste bandwidth and confuse libcanard's duplicate detection.
 - **Request client:** `Client::call(dest, sig, id, payload, len, prio, tries, timeoutMs, cb, ctx)`.
   - Every (destination, service) pair gets its own transfer ID.
   - `tries` defaults to 1: no retry. Pass more only for idempotent reads, never for writes or
@@ -302,7 +454,18 @@ From the Amidala session, checked against `DpsCanLink` and `test_dps_can.cpp`:
    ExecuteOpcode SAVE/ERASE, RestartNode and `punderworks.power.Command`. Resending a RESTORE or
    ERASE whose first reply was merely late would run it twice. PowerManager times writes out and
    tells the user. So `tries` on `Client::call` defaults to 1, and a caller passes more only for
-   a read that is safe to repeat.
+   a read that is safe to repeat. PowerManager keeps its own step timer, since it serves the
+   serial and WCB links too. The core's `kTimeout` replaces only DpsCanLink's own bookkeeping, and
+   DpsCanLink passes `kStepTimeoutMs` as the call's timeout.
+7. **Several pending calls per (board, service)** (C1). A parameter refresh and a parameter
+   write, or SAVE and ERASE, are in flight to the same service at once. Responses are matched by
+   transfer ID.
+8. **Identity survives a restart** (C2). The name is kept until GetNodeInfo answers again, so the
+   BOOT event and first readings after a DPS reboot aren't filtered out.
+9. **Discovery retries what couldn't be queued, and the table never evicts an online node** (C3).
+10. **No false ID conflicts behind bridges** (C4). See *Conflict detection while online*.
+11. **Listening still receives**, and nodes heard while listening are asked for GetNodeInfo once
+    online. Amidala's test rig advances the sim clock by `kListenMs` after `start()`.
 
 ### What stays in Amidala
 
@@ -339,6 +502,20 @@ coverage floor.
 The STM32C092 is the constraint. Targets: node core plus libcanard at most 12 KB flash and at most
 2 KB RAM, plus the pool (1 KB on the bridge). CI checks this by building a minimal STM32 example
 and printing its size. The check starts as a report; it becomes a hard limit later, by your call.
+
+Measured for PR 3 (arm-none-eabi-gcc 9.3.1, `-mcpu=cortex-m0plus -Os`, `--gc-sections`, newlib
+nano). The image was a minimal `main` with a `SmallNode`, start, onFrame and tick:
+
+| | Flash | RAM |
+|---|---|---|
+| Whole image | 11,540 B | 2,404 B |
+| Empty `main` baseline | 484 B | 132 B |
+| **Node core + libcanard + the types it uses** | **≈ 11.0 KB** | **≈ 2.2 KB** |
+
+The `SmallNode` object is 2,216 B of RAM, of which 1,024 B is the pool, so it sits within budget.
+GetNodeInfo answers and replies use a stack-allocated `uavcan_protocol_GetNodeInfoResponse` of
+about 380 B: size the bridge's stack for it. The CI size job comes with PR 4, which also adds the
+cross-compile environments.
 
 ## ESP32 TWAI adapter (PR 4)
 
@@ -401,7 +578,7 @@ phase segment 2 and SJW 3. The STM32 is 0.8 % off.
 Changes this needs elsewhere, reported to those sessions and not made from here:
 
 - Amidala moves from the IDF macro to the PunderCAN struct when it adopts the library.
-- DPS changes `CAN_TIMING` from 81.25 % to 80 %.
+- DPS changes `CAN_TIMING` from 81.25 % to 80 %: [DroidPowerSense #39](https://github.com/PunderWorks/DroidPowerSense/pull/39).
 
 Alternatives considered:
 
@@ -456,6 +633,22 @@ order anything. Urgency comes from the priority field. Safety stop goes at prior
 
   ESP32 targets write their inactive OTA slot, with rollback. The STM32 bridge needs its own CAN
   bootloader. Devices behind a bridge are never flashed over CAN.
+- **Image source (decided 2026-12-10):** daughter-board images reach Amidala only by browser
+  upload; Amidala releases bundle none. Amidala will probably stage an upload in PSRAM, not flash.
+  So the `file.GetInfo` / `file.Read` server reads through a small interface, not a filesystem:
+
+  ```cpp
+  class ImageSource {
+  public:
+    virtual ~ImageSource() {}
+    virtual const char *path() const = 0;   // what BeginFirmwareUpdate names
+    virtual uint32_t size() const = 0;
+    // Up to len bytes at offset; returns the count (0 at the end), or -1 on error.
+    virtual int32_t read(uint32_t offset, uint8_t *buf, uint16_t len) = 0;
+  };
+  ```
+
+  Only Amidala serves images; the STM32 bridge never does.
 - **App descriptor:** a fixed-layout struct in every image:
   - magic;
   - board name;

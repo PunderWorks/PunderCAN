@@ -69,6 +69,9 @@ scripts/coverage.sh --fail-under 80
   (`scripts/native_sanitizers.py`). A suite that dies as `ERRORED` (on Linux, `signal SIGHUP`) is
   usually a sanitizer finding: run `.pio/build/native/program` to see the report. Set
   `PUNDERCAN_NO_SANITIZERS=1` to build without them.
+- GCC's UBSan (CI runs on Linux) checks a few things macOS clang's doesn't, such as `memcpy` from a
+  null pointer even for 0 bytes, so a CI-only finding is possible. When CI's report steps show no
+  sanitizer log, the "Rerun each suite directly" step prints each test program's own output.
 - Every bug fix gets a regression test that would have caught it.
 - CI fails below 80 % line coverage of `src/` (excluding generated code). The threshold catches
   regressions and is not a target. Don't lower it to get a PR through.

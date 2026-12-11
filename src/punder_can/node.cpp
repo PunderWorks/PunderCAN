@@ -1,0 +1,480 @@
+// node.cpp -- see node.h.
+#include "punder_can/node.h"
+
+#include <string.h>
+
+#include <uavcan.protocol.GetNodeInfo.h>
+#include <uavcan.protocol.NodeStatus.h>
+
+namespace punder_can {
+
+constexpr uint32_t Node::kStatusPeriodMs;
+constexpr uint32_t Node::kListenMs;
+constexpr uint32_t Node::kOfflineMs;
+constexpr uint8_t Node::kInfoTries;
+constexpr uint32_t Node::kInfoTimeoutMs;
+
+namespace {
+
+// DroneCAN v0 CAN ID layout: priority (5 bits), then for a message its type
+// ID (16 bits) and a 0 service bit, then the source node ID (7 bits).
+uint8_t frameSource(uint32_t id) { return (uint8_t)(id & 0x7Fu); }
+bool frameIsService(uint32_t id) { return (id & 0x80u) != 0; }
+uint16_t frameMessageType(uint32_t id) { return (uint16_t)((id >> 8) & 0xFFFFu); }
+
+constexpr uint8_t kTailStart = 0x80;
+constexpr uint8_t kTailEnd = 0x40;
+
+// libcanard memcpy()s the payload even when it is empty, and memcpy from a
+// null pointer is undefined even for 0 bytes (GCC's UBSan stops on it). An
+// empty payload is passed as this instead.
+const uint8_t kNoPayload[1] = {0};
+const uint8_t *orEmpty(const uint8_t *payload) { return payload ? payload : kNoPayload; }
+
+}  // namespace
+
+Node::Node(const Storage &s)
+    : fPool(s.pool),
+      fPoolSize(s.poolSize),
+      fSlots(s.slots),
+      fMaxNodes(s.maxNodes),
+      fSubs(s.subs),
+      fMaxSubs(s.maxSubs),
+      fListeners(s.listeners),
+      fMaxListeners(s.maxListeners),
+      fCanard(),
+      fClient(*this, s.client) {}
+
+// ---- Lifecycle -----------------------------------------------------------------
+
+bool Node::start(uint8_t nodeId, CanBus *bus, uint32_t nowMs) {
+  stop();
+  if (!bus || nodeId < CANARD_MIN_NODE_ID || nodeId > 125) return false;
+  canardInit(&fCanard, fPool, fPoolSize, onTransfer, shouldAccept, this);
+  canardSetLocalNodeID(&fCanard, nodeId);
+  fBus = bus;
+  fNodeId = nodeId;
+  fState = State::kListening;
+  fStartMs = nowMs;
+  fNowMs = nowMs;
+  fClock.reset(nowMs);
+  fStatusTid = 0;
+  fLastStatusMs = 0;
+  fLastCleanupMs = nowMs;
+  fStatusSent = false;
+  return true;
+}
+
+void Node::stop() {
+  // Off first, so callbacks run by the cancels below can't send.
+  fState = State::kOff;
+  fClient.reset();
+  for (uint8_t i = 0; i < fMaxNodes; i++) fSlots[i] = detail::NodeSlot();
+  fBus = nullptr;
+}
+
+uint32_t Node::uptimeS() const {
+  if (fState == State::kOff) return 0;
+  return (uint32_t)((fClock.now() - 1) / 1000000u);
+}
+
+// ---- The loop --------------------------------------------------------------------
+
+void Node::onFrame(const CanardCANFrame &frame, uint32_t nowMs) {
+  if (fState == State::kOff) return;
+  fNowMs = nowMs;
+  uint64_t usec = fClock.advance(nowMs);
+  if (!(frame.id & CANARD_CAN_FRAME_EFF)) return;  // DroneCAN uses 29-bit IDs only
+  if (ownFrame(frame)) return;
+  canardHandleRxFrame(&fCanard, &frame, usec);
+  flush();
+}
+
+void Node::tick(uint32_t nowMs) {
+  if (fState == State::kOff) return;
+  fNowMs = nowMs;
+  fClock.advance(nowMs);
+  if (fState == State::kListening && (uint32_t)(nowMs - fStartMs) >= kListenMs) fState = State::kOnline;
+  if (fState == State::kOnline && (!fStatusSent || (uint32_t)(nowMs - fLastStatusMs) >= kStatusPeriodMs)) {
+    fStatusSent = true;
+    fLastStatusMs = nowMs;
+    publishStatus();
+  }
+  if ((uint32_t)(nowMs - fLastCleanupMs) >= 1000) {
+    fLastCleanupMs = nowMs;
+    canardCleanupStaleTransfers(&fCanard, fClock.now());
+  }
+  fClient.tick(nowMs);
+  tickNodes();
+  flush();
+}
+
+// A frame carrying our own source ID: either another node with our ID, or
+// one of ours handed back by a bridge. Only a NodeStatus with a different
+// uptime proves a conflict (an echo carries ours); before we have sent
+// anything, any NodeStatus does. Never passed on to libcanard.
+bool Node::ownFrame(const CanardCANFrame &frame) {
+  uint32_t id = frame.id & CANARD_CAN_EXT_ID_MASK;
+  if (frameSource(id) != fNodeId) return false;
+  bool status = !frameIsService(id) && frameMessageType(id) == UAVCAN_PROTOCOL_NODESTATUS_ID &&
+                frame.data_len == UAVCAN_PROTOCOL_NODESTATUS_MAX_SIZE + 1 &&
+                (frame.data[frame.data_len - 1] & (kTailStart | kTailEnd)) == (kTailStart | kTailEnd);
+  if (status && fState != State::kIdConflict) {
+    uint32_t uptime = (uint32_t)frame.data[0] | (uint32_t)frame.data[1] << 8 | (uint32_t)frame.data[2] << 16 |
+                      (uint32_t)frame.data[3] << 24;
+    uint32_t ours = uptimeS();
+    uint32_t diff = uptime > ours ? uptime - ours : ours - uptime;
+    if (fState == State::kListening || diff > 1) {
+      conflict();
+      return true;
+    }
+  }
+  fStats.ownIdEchoes++;
+  return true;
+}
+
+void Node::conflict() {
+  fState = State::kIdConflict;
+  fStats.idConflicts++;
+  fClient.cancelAll();
+}
+
+// ---- Sending ---------------------------------------------------------------------
+
+bool Node::broadcast(uint64_t signature, uint16_t dataTypeId, uint8_t *transferId, uint8_t priority,
+                     const uint8_t *payload, uint16_t len) {
+  if (!canSend()) return false;
+  if (canardBroadcast(&fCanard, signature, dataTypeId, transferId, priority, orEmpty(payload), len) < 0) {
+    fStats.txQueueFull++;
+    return false;
+  }
+  flush();
+  return true;
+}
+
+bool Node::respond(const CanardRxTransfer &request, uint64_t signature, const uint8_t *payload, uint16_t len) {
+  if (!canSend()) return false;
+  uint8_t tid = request.transfer_id;
+  if (canardRequestOrRespond(&fCanard, request.source_node_id, signature, (uint8_t)request.data_type_id, &tid,
+                             request.priority, CanardResponse, orEmpty(payload), len) < 0) {
+    fStats.txQueueFull++;
+    return false;
+  }
+  flush();
+  return true;
+}
+
+bool Node::queueRequest(const CallSpec &spec, uint8_t *tid, const uint8_t *payload, uint16_t len) {
+  if (canardRequestOrRespond(&fCanard, spec.dest, spec.signature, spec.serviceId, tid, spec.priority,
+                             CanardRequest, orEmpty(payload), len) < 0) {
+    fStats.txQueueFull++;
+    return false;
+  }
+  flush();
+  return true;
+}
+
+// Moves queued frames to the bus until it won't take more.
+void Node::flush() {
+  if (!canSend() || !fBus) return;
+  for (const CanardCANFrame *f; (f = canardPeekTxQueue(&fCanard)) != nullptr;) {
+    if (!fBus->send(*f)) {
+      fStats.busRefused++;
+      return;
+    }
+    canardPopTxQueue(&fCanard);
+  }
+}
+
+// ---- Registration ----------------------------------------------------------------
+
+bool Node::subscribe(const Subscription &s) {
+  if (!s.handler || fSubCount >= fMaxSubs) return false;
+  fSubs[fSubCount++] = s;
+  return true;
+}
+
+bool Node::listen(const NodeListener &l) {
+  if (!l.onEvent || fListenerCount >= fMaxListeners) return false;
+  fListeners[fListenerCount++] = l;
+  return true;
+}
+
+const Subscription *Node::subscription(CanardTransferType type, uint16_t dataTypeId) const {
+  for (uint8_t i = 0; i < fSubCount; i++) {
+    if (fSubs[i].type == type && fSubs[i].dataTypeId == dataTypeId) return &fSubs[i];
+  }
+  return nullptr;
+}
+
+// ---- Receiving -------------------------------------------------------------------
+
+bool Node::shouldAccept(const CanardInstance *ins, uint64_t *signature, uint16_t dataTypeId,
+                        CanardTransferType type, uint8_t source) {
+  const Node *self = static_cast<const Node *>(canardGetUserReference(const_cast<CanardInstance *>(ins)));
+  return self->accept(signature, dataTypeId, type, source);
+}
+
+bool Node::accept(uint64_t *signature, uint16_t dataTypeId, CanardTransferType type, uint8_t source) const {
+  if (type == CanardTransferTypeResponse) return fClient.expects(source, dataTypeId, signature);
+  if (type == CanardTransferTypeBroadcast && dataTypeId == UAVCAN_PROTOCOL_NODESTATUS_ID) {
+    *signature = UAVCAN_PROTOCOL_NODESTATUS_SIGNATURE;
+    return true;
+  }
+  if (type == CanardTransferTypeRequest && dataTypeId == UAVCAN_PROTOCOL_GETNODEINFO_ID) {
+    *signature = UAVCAN_PROTOCOL_GETNODEINFO_SIGNATURE;
+    return true;
+  }
+  const Subscription *s = subscription(type, dataTypeId);
+  if (!s) return false;
+  if (s->acceptFrom && !s->acceptFrom(s->ctx, *this, source)) return false;
+  *signature = s->signature;
+  return true;
+}
+
+void Node::onTransfer(CanardInstance *ins, CanardRxTransfer *t) {
+  static_cast<Node *>(canardGetUserReference(ins))->handle(*t);
+}
+
+void Node::handle(const CanardRxTransfer &t) {
+  fStats.rxTransfers++;
+  if (t.transfer_type == CanardTransferTypeBroadcast && t.data_type_id == UAVCAN_PROTOCOL_NODESTATUS_ID) {
+    onNodeStatus(t);
+    return;
+  }
+  if (detail::NodeSlot *s = slot(t.source_node_id)) seen(*s);
+  if (t.transfer_type == CanardTransferTypeResponse) {
+    fClient.onResponse(t);
+    return;
+  }
+  if (t.transfer_type == CanardTransferTypeRequest && t.data_type_id == UAVCAN_PROTOCOL_GETNODEINFO_ID) {
+    answerNodeInfo(t);
+    return;
+  }
+  const Subscription *s = subscription((CanardTransferType)t.transfer_type, t.data_type_id);
+  if (s) s->handler(s->ctx, *this, t);
+}
+
+// ---- Own status ------------------------------------------------------------------
+
+void Node::publishStatus() {
+  uavcan_protocol_NodeStatus msg;
+  memset(&msg, 0, sizeof(msg));
+  msg.uptime_sec = uptimeS();
+  msg.health = fHealth;
+  msg.mode = fMode;
+  msg.vendor_specific_status_code = fVendorStatus;
+  uint8_t buf[UAVCAN_PROTOCOL_NODESTATUS_MAX_SIZE];
+  uint32_t len = uavcan_protocol_NodeStatus_encode(&msg, buf);
+  broadcast(UAVCAN_PROTOCOL_NODESTATUS_SIGNATURE, UAVCAN_PROTOCOL_NODESTATUS_ID, &fStatusTid,
+            CANARD_TRANSFER_PRIORITY_LOW, buf, (uint16_t)len);
+}
+
+void Node::answerNodeInfo(const CanardRxTransfer &t) {
+  if (!canSend()) return;
+  uavcan_protocol_GetNodeInfoResponse res;
+  memset(&res, 0, sizeof(res));
+  res.status.uptime_sec = uptimeS();
+  res.status.health = fHealth;
+  res.status.mode = fMode;
+  res.status.vendor_specific_status_code = fVendorStatus;
+  res.software_version.major = fIdentity.swMajor;
+  res.software_version.minor = fIdentity.swMinor;
+  if (fIdentity.vcsCommit) {
+    res.software_version.optional_field_flags = UAVCAN_PROTOCOL_SOFTWAREVERSION_OPTIONAL_FIELD_FLAG_VCS_COMMIT;
+    res.software_version.vcs_commit = fIdentity.vcsCommit;
+  }
+  res.hardware_version.major = fIdentity.hwMajor;
+  res.hardware_version.minor = fIdentity.hwMinor;
+  memcpy(res.hardware_version.unique_id, fIdentity.uniqueId, sizeof(res.hardware_version.unique_id));
+  size_t len = fIdentity.name ? strlen(fIdentity.name) : 0;
+  if (len > sizeof(res.name.data)) len = sizeof(res.name.data);
+  res.name.len = (uint8_t)len;
+  if (len) memcpy(res.name.data, fIdentity.name, len);
+  uint8_t buf[UAVCAN_PROTOCOL_GETNODEINFO_RESPONSE_MAX_SIZE];
+  uint32_t size = uavcan_protocol_GetNodeInfoResponse_encode(&res, buf);
+  respond(t, UAVCAN_PROTOCOL_GETNODEINFO_SIGNATURE, buf, (uint16_t)size);
+}
+
+// ---- Node table ------------------------------------------------------------------
+
+detail::NodeSlot *Node::slot(uint8_t id) {
+  if (id == 0) return nullptr;
+  for (uint8_t i = 0; i < fMaxNodes; i++) {
+    if (fSlots[i].info.id == id) return &fSlots[i];
+  }
+  return nullptr;
+}
+
+const NodeInfo *Node::find(uint8_t id) const {
+  if (id == 0) return nullptr;
+  for (uint8_t i = 0; i < fMaxNodes; i++) {
+    if (fSlots[i].info.id == id) return &fSlots[i].info;
+  }
+  return nullptr;
+}
+
+const NodeInfo *Node::findByName(const char *name, uint8_t after) const {
+  const NodeInfo *best = nullptr;
+  for (uint8_t i = 0; i < fMaxNodes; i++) {
+    const NodeInfo &n = fSlots[i].info;
+    if (n.id <= after || !n.online || n.info != NodeInfo::Info::kKnown || strcmp(n.name, name) != 0) continue;
+    if (!best || n.id < best->id) best = &n;
+  }
+  return best;
+}
+
+// A free slot, or the one whose node has been offline longest. A node that
+// is online is never evicted.
+detail::NodeSlot *Node::addSlot(uint8_t id) {
+  detail::NodeSlot *pick = nullptr;
+  for (uint8_t i = 0; i < fMaxNodes; i++) {
+    detail::NodeSlot &s = fSlots[i];
+    if (s.info.id == 0) { pick = &s; break; }
+    if (s.info.online) continue;
+    if (!pick || (uint32_t)(fNowMs - s.info.lastSeenMs) > (uint32_t)(fNowMs - pick->info.lastSeenMs)) pick = &s;
+  }
+  if (!pick) return nullptr;
+  if (pick->infoCall) fClient.cancel(pick->infoCall);
+  *pick = detail::NodeSlot();
+  pick->info.id = id;
+  return pick;
+}
+
+void Node::onNodeStatus(const CanardRxTransfer &t) {
+  uavcan_protocol_NodeStatus msg;
+  if (uavcan_protocol_NodeStatus_decode(&t, &msg)) return;
+  detail::NodeSlot *s = slot(t.source_node_id);
+  bool appeared = false, restarted = false, back = false;
+  if (!s) {
+    s = addSlot(t.source_node_id);
+    if (!s) {
+      fStats.tableFull++;
+      return;
+    }
+    appeared = true;
+    s->ask = true;
+  } else {
+    restarted = msg.uptime_sec < s->info.uptimeS;
+    back = !s->info.online;
+  }
+  NodeInfo &n = s->info;
+  n.health = msg.health;
+  n.mode = msg.mode;
+  n.vendorStatus = msg.vendor_specific_status_code;
+  n.uptimeS = msg.uptime_sec;
+  n.lastSeenMs = fNowMs;
+  n.online = true;
+  if (appeared) {
+    emit(n, NodeEvent::kAppeared);
+  } else if (restarted) {
+    askAgain(*s);
+    emit(n, NodeEvent::kRestarted);
+  } else if (back) {
+    askAgain(*s);
+    emit(n, NodeEvent::kBackOnline);
+  }
+  emit(n, NodeEvent::kStatus);
+}
+
+// Any other transfer from a node in the table.
+void Node::seen(detail::NodeSlot &s) {
+  s.info.lastSeenMs = fNowMs;
+  if (s.info.online) return;
+  s.info.online = true;
+  askAgain(s);
+  emit(s.info, NodeEvent::kBackOnline);
+}
+
+// After a restart or a return: ask GetNodeInfo again, keeping a known
+// identity until the answer (a filter on the name must still pass the node's
+// first messages). A node that never answered may have been reflashed.
+void Node::askAgain(detail::NodeSlot &s) {
+  if (s.infoCall) fClient.cancel(s.infoCall);
+  if (s.info.info == NodeInfo::Info::kKnown) s.info.refreshing = true;
+  else s.info.info = NodeInfo::Info::kUnknown;
+  s.ask = true;
+  s.infoTries = 0;
+}
+
+void Node::tickNodes() {
+  for (uint8_t i = 0; i < fMaxNodes; i++) {
+    detail::NodeSlot &s = fSlots[i];
+    if (s.info.id == 0) continue;
+    if (s.info.online && (uint32_t)(fNowMs - s.info.lastSeenMs) >= kOfflineMs) {
+      s.info.online = false;
+      emit(s.info, NodeEvent::kOffline);
+    }
+    if (s.ask && !s.infoCall && s.info.online && canSend()) ask(s);
+  }
+}
+
+// One GetNodeInfo try. One that can't be queued isn't counted: tickNodes()
+// tries again next time.
+void Node::ask(detail::NodeSlot &s) {
+  CallSpec spec;
+  spec.dest = s.info.id;
+  spec.serviceId = UAVCAN_PROTOCOL_GETNODEINFO_ID;
+  spec.signature = UAVCAN_PROTOCOL_GETNODEINFO_SIGNATURE;
+  spec.timeoutMs = kInfoTimeoutMs;
+  CallHandle h = fClient.call(spec, nullptr, 0, onNodeInfo, &s);
+  if (!h) return;
+  s.infoCall = h;
+  if (s.info.info == NodeInfo::Info::kUnknown) s.info.info = NodeInfo::Info::kAsking;
+}
+
+void Node::onNodeInfo(void *ctx, Node &node, CallStatus status, const CanardRxTransfer *t) {
+  detail::NodeSlot &s = *static_cast<detail::NodeSlot *>(ctx);
+  s.infoCall = 0;
+  if (status == CallStatus::kCancelled) return;
+  NodeInfo &n = s.info;
+  if (status == CallStatus::kOk) {
+    uavcan_protocol_GetNodeInfoResponse res;
+    if (!uavcan_protocol_GetNodeInfoResponse_decode(t, &res)) {
+      uint8_t len = res.name.len < sizeof(n.name) - 1 ? res.name.len : (uint8_t)(sizeof(n.name) - 1);
+      memcpy(n.name, res.name.data, len);
+      n.name[len] = '\0';
+      memcpy(n.uniqueId, res.hardware_version.unique_id, sizeof(n.uniqueId));
+      n.swMajor = res.software_version.major;
+      n.swMinor = res.software_version.minor;
+      n.vcsCommit = (res.software_version.optional_field_flags &
+                     UAVCAN_PROTOCOL_SOFTWAREVERSION_OPTIONAL_FIELD_FLAG_VCS_COMMIT)
+                        ? res.software_version.vcs_commit
+                        : 0;
+      n.hwMajor = res.hardware_version.major;
+      n.hwMinor = res.hardware_version.minor;
+      n.info = NodeInfo::Info::kKnown;
+      n.refreshing = false;
+      s.ask = false;
+      s.infoTries = 0;
+      node.emit(n, NodeEvent::kIdentified);
+      return;
+    }
+    // An answer that doesn't decode counts as no answer.
+  }
+  if (++s.infoTries < kInfoTries) return;  // tickNodes() asks again
+  uint8_t id = n.id;
+  bool online = n.online;
+  uint32_t lastSeen = n.lastSeenMs;
+  uint8_t health = n.health, mode = n.mode;
+  uint16_t vendor = n.vendorStatus;
+  uint32_t uptime = n.uptimeS;
+  n = NodeInfo();
+  n.id = id;
+  n.online = online;
+  n.lastSeenMs = lastSeen;
+  n.health = health;
+  n.mode = mode;
+  n.vendorStatus = vendor;
+  n.uptimeS = uptime;
+  n.info = NodeInfo::Info::kNone;
+  s.ask = false;
+  s.infoTries = 0;
+  node.emit(n, NodeEvent::kNoInfo);
+}
+
+void Node::emit(const NodeInfo &info, NodeEvent ev) {
+  for (uint8_t i = 0; i < fListenerCount; i++) fListeners[i].onEvent(fListeners[i].ctx, *this, info, ev);
+}
+
+}  // namespace punder_can
