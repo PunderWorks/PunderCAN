@@ -208,6 +208,8 @@ struct NodeInfo {
   uint32_t lastSeenMs = 0;      // any transfer from it
   bool online = false;          // heard within kOfflineMs
   enum class Info : uint8_t { kUnknown, kAsking, kKnown, kNone } info = Info::kUnknown;
+  bool refreshing = false;      // kKnown, but re-asking after a restart or return; the
+                                // name and identity below are kept until the answer
   char name[81] = {0};          // from GetNodeInfo, NUL-terminated
   uint8_t uniqueId[16] = {0};
   uint8_t swMajor = 0, swMinor = 0, hwMajor = 0, hwMinor = 0;
@@ -218,7 +220,7 @@ enum class NodeEvent : uint8_t {
   kAppeared,    // first NodeStatus from this ID (or after its slot was reused)
   kStatus,      // every NodeStatus: health, mode, vendorStatus, uptime updated
   kIdentified,  // GetNodeInfo answered (again after every restart)
-  kNoInfo,      // GetNodeInfo unanswered after kInfoTries: not a DroneCAN node we can name
+  kNoInfo,      // GetNodeInfo unanswered after kInfoTries: name and identity cleared
   kRestarted,   // uptime went backwards
   kBackOnline,  // heard again after kOfflineMs of silence
   kOffline,     // nothing for kOfflineMs
@@ -311,8 +313,9 @@ public:
     uint32_t txQueueFull;       // broadcasts, responses or calls libcanard couldn't queue
     uint32_t busRefused;        // frames CanBus::send refused (retried later)
     uint32_t rxTransfers;
-    uint32_t tableFull;         // a new node found no free slot
+    uint32_t tableFull;         // a new node found no free or offline slot
     uint32_t idConflicts;
+    uint32_t ownIdEchoes;       // frames with our source ID that weren't a conflict
   };
   Stats stats() const;
 
@@ -337,6 +340,9 @@ Design notes on the API:
 - **Responses route through the Client, not subscriptions.** For a response, libcanard's accept
   callback asks the Client whether a call to that (source, service) is pending, and takes its
   signature from there. A response nobody waits for is dropped before reassembly.
+- **Several calls to one (dest, service) can be pending at once**, for example a GetSet read by
+  index and a GetSet write to the same board, or SAVE and ERASE. Each send takes the next transfer
+  ID for that pair, and a response is matched to its call by (source, service, transfer ID).
 - **Transfer IDs** live in a fixed table keyed by (dest, service). When it's full, the
   least-recently-used entry is reused and that pair starts again from 0. That's harmless:
   receivers forget a transfer ID after about 2 s.
@@ -348,9 +354,20 @@ Design notes on the API:
 - **Discovery is built in.** The core sends GetNodeInfo (3 tries) to every node that appears,
   restarts or comes back. Features watch `kIdentified` and match on `name`. DpsCanLink no longer
   sends GetNodeInfo itself.
-- **While listening** (the first `kListenMs`), the node receives and fills its table but sends
-  nothing: `broadcast`, `respond` and `call` return false or 0, and GetNodeInfo requests go
-  unanswered.
+  - A try that can't be queued (libcanard's pool or the pending table is full) isn't counted. It
+    goes out again on a later tick, so only unanswered requests use up `kInfoTries`.
+  - On a restart or return, a node already `kKnown` keeps its name and identity, with
+    `refreshing` set, until a new answer replaces them or `kNoInfo` clears them. A DPS board's
+    BOOT event and first readings arrive before it answers GetNodeInfo again, and an `acceptFrom`
+    that checks the name must not drop them. A node that was `kNone` is asked again, since it may
+    have been reflashed.
+- **Receiving never stops.** In `kListening` and in `kIdConflict` the node still receives frames,
+  fills its table and dispatches broadcasts to subscriptions. A DPS LOW_BATT_CRITICAL event must
+  reach Amidala's safety policy even when Amidala can't transmit. Only sending stops: `broadcast`,
+  `respond` and `call` return false or 0, and GetNodeInfo requests go unanswered.
+- **Nodes heard while listening are asked once online.** DPS boards are usually on the bus before
+  Amidala starts, so every node that appeared during `kListening` gets its GetNodeInfo as soon as
+  the node goes `kOnline`.
 
 ### Behaviour
 
@@ -361,20 +378,30 @@ Design notes on the API:
 - **GetNodeInfo server:** always on. It answers from `Identity` and the current status.
 - **Node table:** filled from every NodeStatus. A new node, a node whose uptime went backwards, or one that comes back
   after `kOfflineMs` (3 s, three missed NodeStatus) gets a GetNodeInfo request (3 tries). The
-  table keeps the reply. When full, the slot quiet longest is reused. Features can register for
+  table keeps the reply. When it's full, a new node takes the slot of the node offline longest.
+  A node that is still online is never evicted. If every slot is online, the new node waits,
+  ignored, until a slot frees, and `tableFull` counts it. Features can register for
   "node appeared / restarted / went offline" events, which is how Amidala's DPS link finds
   `com.punderworks.droidpowersense` boards without its own discovery code.
 - **Listen before talk:** after `start()` the node stays silent for 1.5 s, which is longer than the
-  NodeStatus period. If it hears its own node ID in that time it goes to `kIdConflict` and never
-  transmits. Otherwise it goes `kOnline`.
-- **Conflict detection while online:** CAN controllers don't receive their own frames, so any
-  frame that carries our source ID means a second node uses it. The node then:
-  - stops transmitting;
+  NodeStatus period. A NodeStatus from its own node ID in that time means another node has it:
+  nothing we sent can be echoed back yet. The node then goes to `kIdConflict`. Otherwise it goes
+  `kOnline`.
+- **Conflict detection while online:** CAN controllers don't receive their own frames. But a
+  bridge or WirelessCAN pair that re-emits frames could hand ours back, so hearing our own source
+  ID isn't proof of a conflict by itself. Only a **NodeStatus from our ID whose uptime differs
+  from ours by more than 1 s** counts. An echo of our own NodeStatus carries our uptime. Every
+  other frame from our ID is ignored and counted in `ownIdEchoes`. On a conflict the node:
+  - stops transmitting (it keeps receiving);
   - sets `kIdConflict`;
   - counts the event.
 
-  The application decides what to do: Amidala shows it in the web UI, and DPS's equivalent is a
-  config fix.
+  It leaves `kIdConflict` only through `stop()` and `start()`. The application decides what to do:
+  Amidala shows it in the web UI, and DPS's equivalent is a config fix.
+- **Bridges must not echo.** A requirement on WirelessCAN and any other forwarder: never re-emit a
+  frame onto the bus it was received from, and never forward in a loop when three or more boards
+  bridge the same buses. The uptime rule above keeps a stray echo from taking a node off the bus,
+  but echoes still waste bandwidth and confuse libcanard's duplicate detection.
 - **Request client:** `Client::call(dest, sig, id, payload, len, prio, tries, timeoutMs, cb, ctx)`.
   - Every (destination, service) pair gets its own transfer ID.
   - `tries` defaults to 1: no retry. Pass more only for idempotent reads, never for writes or
@@ -422,7 +449,18 @@ From the Amidala session, checked against `DpsCanLink` and `test_dps_can.cpp`:
    ExecuteOpcode SAVE/ERASE, RestartNode and `punderworks.power.Command`. Resending a RESTORE or
    ERASE whose first reply was merely late would run it twice. PowerManager times writes out and
    tells the user. So `tries` on `Client::call` defaults to 1, and a caller passes more only for
-   a read that is safe to repeat.
+   a read that is safe to repeat. PowerManager keeps its own step timer, since it serves the
+   serial and WCB links too. The core's `kTimeout` replaces only DpsCanLink's own bookkeeping, and
+   DpsCanLink passes `kStepTimeoutMs` as the call's timeout.
+7. **Several pending calls per (board, service)** (C1). A parameter refresh and a parameter
+   write, or SAVE and ERASE, are in flight to the same service at once. Responses are matched by
+   transfer ID.
+8. **Identity survives a restart** (C2). The name is kept until GetNodeInfo answers again, so the
+   BOOT event and first readings after a DPS reboot aren't filtered out.
+9. **Discovery retries what couldn't be queued, and the table never evicts an online node** (C3).
+10. **No false ID conflicts behind bridges** (C4). See *Conflict detection while online*.
+11. **Listening still receives**, and nodes heard while listening are asked for GetNodeInfo once
+    online. Amidala's test rig advances the sim clock by `kListenMs` after `start()`.
 
 ### What stays in Amidala
 
