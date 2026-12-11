@@ -1,0 +1,555 @@
+// Native tests for serial bridging: ByteRing, SerialBridge/SerialBridgePort
+// (DroidCANBridge) and SerialHost/SerialLink (Amidala) on a simulated bus,
+// with a fake UART.
+#include <string.h>
+#include <unity.h>
+
+#include <string>
+#include <vector>
+
+#include <punderworks.serial.Configure.h>
+#include <punderworks.serial.Credit.h>
+#include <punderworks.serial.Data.h>
+
+#include "punder_can/serial_bridge.h"
+#include "punder_can/serial_link.h"
+#include "punder_can/static_node.h"
+#include "sim_bus.h"
+
+using namespace punder_can;
+using sim::SimBus;
+
+typedef StaticNode<8192, 8, 8, 4, 16, 16, 16> TestNode;
+typedef StaticNode<4096, 4, 8, 2, 4, 8, 8> Small;
+
+void setUp() {}
+void tearDown() {}
+
+namespace {
+
+constexpr uint32_t kT0 = 1000;
+constexpr uint32_t kOnlineAt = kT0 + Node::kListenMs;
+constexpr uint8_t kAmidala = 10;
+constexpr uint8_t kBridge = 40;
+constexpr uint8_t kOther = 50;
+
+struct FakeUart : UartControl {
+  uint32_t baud = 9600;
+  uint8_t format = 0;
+  int applies = 0;
+  uint8_t apply(uint32_t b, uint8_t f, uint32_t *actual) override {
+    applies++;
+    if (b > 1000000) {
+      *actual = baud;
+      return serial::kResultBadBaud;
+    }
+    if (b) baud = b;
+    format = f;
+    *actual = baud;
+    return serial::kResultOk;
+  }
+};
+
+struct Configured {
+  int calls = 0;
+  CallStatus status = CallStatus::kCancelled;
+  uint8_t result = 0xFF;
+  uint32_t baud = 0;
+  static void on(void *ctx, CallStatus st, uint8_t result, uint32_t baud) {
+    Configured &c = *static_cast<Configured *>(ctx);
+    c.calls++;
+    c.status = st;
+    c.result = result;
+    c.baud = baud;
+  }
+};
+
+struct Received {
+  std::string bytes;
+  std::vector<int> chunks;
+  static void on(void *ctx, const uint8_t *d, uint8_t n) {
+    Received &r = *static_cast<Received *>(ctx);
+    r.bytes.append((const char *)d, n);
+    r.chunks.push_back(n);
+  }
+};
+
+std::string pattern(size_t n) {
+  std::string s;
+  for (size_t i = 0; i < n; i++) s.push_back((char)('a' + i % 26));
+  return s;
+}
+
+bool isType(const CanardCANFrame &f, uint16_t type) {
+  return !sim::frameIsService(f) && sim::frameMessageType(f) == type;
+}
+
+struct Rig {
+  SimBus bus;
+  TestNode amidala;
+  Small bridgeNode;
+  Small other;
+  CanBus *pBridge;
+
+  FakeUart uart;
+  uint8_t rxBuf[256];
+  uint8_t txBuf[128];
+  SerialBridgePort port{0, rxBuf, sizeof(rxBuf), txBuf, sizeof(txBuf), uart};
+  SerialBridge bridge;
+
+  uint8_t linkBuf[512];
+  SerialLink link{kBridge, 0, linkBuf, sizeof(linkBuf)};
+  SerialHost host;
+  Received got;
+  Configured conf;
+
+  uint32_t now = kOnlineAt + 100;
+  uint8_t otherTid = 0;
+  uint8_t bridgeTid = 0;
+
+  Rig() {
+    TEST_ASSERT_TRUE(bridge.attach(bridgeNode));
+    TEST_ASSERT_TRUE(bridge.add(port));
+    TEST_ASSERT_TRUE(host.attach(amidala));
+    TEST_ASSERT_TRUE(host.add(link));
+    link.setReceiver(Received::on, &got);
+    amidala.start(kAmidala, bus.attach(amidala), kT0);
+    pBridge = bus.attach(bridgeNode);
+    bridgeNode.start(kBridge, pBridge, kT0);
+    other.start(kOther, bus.attach(other), kT0);
+    bus.run(kT0, now);
+  }
+
+  // One loop of every node, at 1 ms steps.
+  void run(uint32_t ms) {
+    for (uint32_t i = 0; i < ms; i++) {
+      now++;
+      bridge.tick(now);
+      host.tick(now);
+      bus.step(now);
+    }
+  }
+  void configure(uint32_t baud = 115200, uint8_t format = serial::kFormat8N1) {
+    TEST_ASSERT_TRUE(link.configure(baud, format, Configured::on, &conf) != 0);
+    run(10);
+  }
+  std::string drainUart(uint16_t max = 0xFFFF) {
+    uint8_t buf[256];
+    std::string s;
+    while (max) {
+      uint16_t n = port.nextUartTx(buf, max < sizeof(buf) ? max : sizeof(buf));
+      if (!n) break;
+      s.append((const char *)buf, n);
+      max = (uint16_t)(max - n);
+    }
+    return s;
+  }
+  int count(uint16_t type, int from) {
+    int n = 0;
+    for (const auto &s : bus.sent()) n += s.from == from && isType(s.frame, type);
+    return n;
+  }
+  // A Data message as some node other than the real host or bridge sends it.
+  void rawData(Node &from, uint8_t *tid, uint8_t peer, uint8_t portNo, uint8_t seq, const std::string &bytes) {
+    punderworks_serial_Data msg;
+    msg.peer = peer;
+    msg.port = portNo;
+    msg.seq = seq;
+    msg.data.len = (uint8_t)bytes.size();
+    memcpy(msg.data.data, bytes.data(), bytes.size());
+    uint8_t buf[PUNDERWORKS_SERIAL_DATA_MAX_SIZE];
+    uint32_t len = punderworks_serial_Data_encode(&msg, buf);
+    TEST_ASSERT_TRUE(from.broadcast(PUNDERWORKS_SERIAL_DATA_SIGNATURE, PUNDERWORKS_SERIAL_DATA_ID, tid, 16, buf,
+                                    (uint16_t)len));
+    run(5);
+  }
+  void rawCredit(uint8_t peer, uint8_t nextSeq, uint16_t window) {
+    punderworks_serial_Credit msg;
+    msg.peer = peer;
+    msg.port = 0;
+    msg.next_seq = nextSeq;
+    msg.window = window;
+    uint8_t buf[PUNDERWORKS_SERIAL_CREDIT_MAX_SIZE];
+    uint32_t len = punderworks_serial_Credit_encode(&msg, buf);
+    TEST_ASSERT_TRUE(bridgeNode.broadcast(PUNDERWORKS_SERIAL_CREDIT_SIGNATURE, PUNDERWORKS_SERIAL_CREDIT_ID,
+                                          &bridgeTid, 16, buf, (uint16_t)len));
+    run(2);
+  }
+};
+
+}  // namespace
+
+// ---- ByteRing
+
+static void test_ring_wraps_and_fills() {
+  uint8_t mem[8];
+  ByteRing r(mem, sizeof(mem));
+  const uint8_t a[] = {1, 2, 3, 4, 5, 6};
+  TEST_ASSERT_EQUAL_UINT16(6, r.push(a, 6));
+  uint8_t out[8];
+  TEST_ASSERT_EQUAL_UINT16(4, r.pop(out, 4));
+  TEST_ASSERT_EQUAL_UINT8(4, out[3]);
+  TEST_ASSERT_EQUAL_UINT16(6, r.push(a, 6));  // wraps
+  TEST_ASSERT_EQUAL_UINT16(8, r.size());
+  TEST_ASSERT_EQUAL_UINT16(0, r.space());
+  TEST_ASSERT_EQUAL_UINT16(0, r.push(a, 1));
+  TEST_ASSERT_EQUAL_UINT16(8, r.peek(out, 20));
+  const uint8_t want[] = {5, 6, 1, 2, 3, 4, 5, 6};
+  TEST_ASSERT_EQUAL_MEMORY(want, out, 8);
+  r.drop(100);
+  TEST_ASSERT_EQUAL_UINT16(0, r.size());
+  r.push(a, 3);
+  r.clear();
+  TEST_ASSERT_EQUAL_UINT16(0, r.size());
+
+  ByteRing none(nullptr, 10);
+  TEST_ASSERT_EQUAL_UINT16(0, none.capacity());
+  TEST_ASSERT_EQUAL_UINT16(0, none.push(a, 3));
+  none.drop(1);
+  TEST_ASSERT_EQUAL_UINT16(0, none.size());
+}
+
+// ---- Configure
+
+static void test_nothing_flows_before_a_host_configures() {
+  Rig r;
+  const uint8_t b[] = {'h', 'i'};
+  TEST_ASSERT_EQUAL_UINT16(0, r.port.onUartRx(b, 2, r.now));
+  TEST_ASSERT_EQUAL_UINT32(2, r.port.stats().noHost);
+  r.bus.clearSent();
+  TEST_ASSERT_EQUAL_UINT16(2, r.link.write(b, 2));
+  r.run(1500);
+  TEST_ASSERT_EQUAL(0, r.count(PUNDERWORKS_SERIAL_DATA_ID, 1));
+  TEST_ASSERT_EQUAL(0, r.count(PUNDERWORKS_SERIAL_CREDIT_ID, 1));
+  TEST_ASSERT_EQUAL(0, r.count(PUNDERWORKS_SERIAL_DATA_ID, 0));  // no credit: held
+  TEST_ASSERT_EQUAL_UINT16(2, r.link.queued());
+  TEST_ASSERT_FALSE(r.link.configured());
+}
+
+static void test_configure_makes_the_caller_host_and_grants_credit() {
+  Rig r;
+  r.configure(115200, serial::kFormat8E1);
+  TEST_ASSERT_EQUAL(1, r.conf.calls);
+  TEST_ASSERT_EQUAL(CallStatus::kOk, r.conf.status);
+  TEST_ASSERT_EQUAL_UINT8(serial::kResultOk, r.conf.result);
+  TEST_ASSERT_EQUAL_UINT32(115200, r.conf.baud);
+  TEST_ASSERT_EQUAL_UINT8(serial::kFormat8E1, r.uart.format);
+  TEST_ASSERT_TRUE(r.link.configured());
+  TEST_ASSERT_EQUAL_UINT8(kAmidala, r.port.host());
+  TEST_ASSERT_EQUAL_UINT16(sizeof(r.txBuf), r.link.allowance());
+  TEST_ASSERT_EQUAL_UINT32(1, r.link.stats().credits);
+
+  // Baud 0 keeps the rate.
+  r.configure(0);
+  TEST_ASSERT_EQUAL_UINT32(115200, r.conf.baud);
+}
+
+static void test_configure_errors() {
+  Rig r;
+  r.configure(2000000);
+  TEST_ASSERT_EQUAL_UINT8(serial::kResultBadBaud, r.conf.result);
+  TEST_ASSERT_EQUAL_UINT32(9600, r.conf.baud);
+  TEST_ASSERT_FALSE(r.link.configured());
+  TEST_ASSERT_EQUAL_UINT8(0, r.port.host());
+
+  r.configure(9600, 7);
+  TEST_ASSERT_EQUAL_UINT8(serial::kResultBadFormat, r.conf.result);
+  TEST_ASSERT_EQUAL(1, r.uart.applies);  // the format is checked first
+
+  uint8_t buf[8];
+  SerialLink nowhere(kBridge, 3, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(r.host.add(nowhere));
+  Configured c;
+  TEST_ASSERT_TRUE(nowhere.configure(9600, 0, Configured::on, &c) != 0);
+  TEST_ASSERT_EQUAL_UINT16(0, nowhere.configure(9600, 0, Configured::on, &c));  // one at a time
+  r.run(10);
+  TEST_ASSERT_EQUAL_UINT8(serial::kResultNoPort, c.result);
+  TEST_ASSERT_EQUAL_UINT32(0, c.baud);
+}
+
+static void test_configure_needs_a_host_and_times_out() {
+  Rig r;
+  uint8_t buf[8];
+  SerialLink loose(kBridge, 0, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_UINT16(0, loose.configure(9600, 0, nullptr, nullptr));
+
+  SerialLink gone(99, 0, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(r.host.add(gone));
+  Configured c;
+  TEST_ASSERT_TRUE(gone.configure(9600, 0, Configured::on, &c) != 0);
+  r.run(1100);
+  TEST_ASSERT_EQUAL(CallStatus::kTimeout, c.status);
+  TEST_ASSERT_EQUAL_UINT8(0, c.result);
+  TEST_ASSERT_FALSE(gone.configured());
+  TEST_ASSERT_TRUE(gone.configure(9600, 0, nullptr, nullptr) != 0);  // free again; null callback
+  r.run(1100);
+}
+
+// An answer that doesn't decode leaves the link unconfigured.
+static void test_malformed_configure_answer() {
+  Rig r;
+  struct Bad {
+    static void on(void *, Node &node, const CanardRxTransfer &t) {
+      const uint8_t junk[1] = {0};
+      node.respond(t, PUNDERWORKS_SERIAL_CONFIGURE_RESPONSE_SIGNATURE, junk, 1);
+    }
+  };
+  Subscription sub;
+  sub.type = CanardTransferTypeRequest;
+  sub.dataTypeId = PUNDERWORKS_SERIAL_CONFIGURE_ID;
+  sub.signature = PUNDERWORKS_SERIAL_CONFIGURE_SIGNATURE;
+  sub.handler = Bad::on;
+  TEST_ASSERT_TRUE(r.other.subscribe(sub));
+  uint8_t buf[8];
+  SerialLink odd(kOther, 0, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(r.host.add(odd));
+  Configured c;
+  TEST_ASSERT_TRUE(odd.configure(9600, 0, Configured::on, &c) != 0);
+  r.run(10);
+  TEST_ASSERT_EQUAL(CallStatus::kOk, c.status);
+  TEST_ASSERT_EQUAL_UINT8(serial::kResultBadFormat, c.result);
+  TEST_ASSERT_FALSE(odd.configured());
+}
+
+// ---- Host to device
+
+static void test_host_to_device_stays_within_credit() {
+  Rig r;
+  r.configure();
+  std::string msg = pattern(400);
+  TEST_ASSERT_EQUAL_UINT16(400, r.link.write((const uint8_t *)msg.data(), 400));
+  r.run(20);
+  // Only the bridge's 128-byte window went; the rest is held.
+  TEST_ASSERT_EQUAL_UINT16(sizeof(r.txBuf), r.port.pendingToDevice());
+  TEST_ASSERT_EQUAL_UINT16(400 - sizeof(r.txBuf), r.link.queued());
+  TEST_ASSERT_EQUAL_UINT16(0, r.link.allowance());
+
+  std::string out;
+  while (out.size() < msg.size()) {
+    out += r.drainUart(16);  // a slow UART
+    r.run(5);
+  }
+  TEST_ASSERT_EQUAL_STRING(msg.c_str(), out.c_str());
+  TEST_ASSERT_EQUAL_UINT32(0, r.port.stats().overrun);
+  TEST_ASSERT_EQUAL_UINT32(0, r.port.stats().lost);
+  TEST_ASSERT_EQUAL_UINT32(400, r.port.stats().toDevice);
+  TEST_ASSERT_EQUAL_UINT32(400, r.link.stats().sent);
+}
+
+static void test_write_refuses_what_does_not_fit() {
+  Rig r;
+  std::string big = pattern(600);
+  TEST_ASSERT_EQUAL_UINT16(512, r.link.write((const uint8_t *)big.data(), 600));
+  TEST_ASSERT_EQUAL_UINT32(88, r.link.stats().refused);
+}
+
+static void test_credit_repeats_every_second() {
+  Rig r;
+  r.configure();
+  r.bus.clearSent();
+  r.run(3005);
+  TEST_ASSERT_EQUAL(3, r.count(PUNDERWORKS_SERIAL_CREDIT_ID, 1));
+}
+
+static void test_stale_and_foreign_credit_is_ignored() {
+  Rig r;
+  r.configure();
+  r.rawCredit(kAmidala, 37, 500);  // an earlier session's next_seq
+  TEST_ASSERT_EQUAL_UINT32(1, r.link.stats().staleCredits);
+  TEST_ASSERT_EQUAL_UINT16(sizeof(r.txBuf), r.link.allowance());
+  r.rawCredit(kOther, 0, 500);  // for another host
+  TEST_ASSERT_EQUAL_UINT16(sizeof(r.txBuf), r.link.allowance());
+}
+
+static void test_unacknowledged_messages_are_capped() {
+  Rig r;
+  r.configure();
+  r.rawCredit(kAmidala, 0, 60000);  // a huge window
+  for (int i = 0; i < 200; i++) {
+    const uint8_t b = 'x';
+    r.link.write(&b, 1);
+    r.host.tick(r.now);
+  }
+  TEST_ASSERT_EQUAL_UINT32(128, r.link.stats().sent);
+  TEST_ASSERT_EQUAL_UINT16(0, r.link.allowance());
+}
+
+static void test_bridge_counts_gaps_overruns_and_ignores_strangers() {
+  Rig r;
+  r.configure();
+  uint8_t tid = 0;
+  // Not the host: ignored.
+  r.rawData(r.other, &tid, kBridge, 0, 0, "zz");
+  // Another bridge, or a port this bridge doesn't have.
+  r.rawData(r.amidala, &tid, kOther, 0, 0, "zz");
+  r.rawData(r.amidala, &tid, kBridge, 4, 0, "zz");
+  TEST_ASSERT_EQUAL_UINT32(0, r.port.stats().toDevice);
+  // The host skipping five messages, then ignoring the window.
+  r.rawData(r.amidala, &tid, kBridge, 0, 5, pattern(64));
+  r.rawData(r.amidala, &tid, kBridge, 0, 6, pattern(64));
+  r.rawData(r.amidala, &tid, kBridge, 0, 7, pattern(64));
+  TEST_ASSERT_EQUAL_UINT32(5, r.port.stats().lost);
+  TEST_ASSERT_EQUAL_UINT32(128, r.port.stats().toDevice);
+  TEST_ASSERT_EQUAL_UINT32(64, r.port.stats().overrun);
+}
+
+// ---- Device to host
+
+static void test_device_bytes_batch_by_size_and_quiet() {
+  Rig r;
+  r.configure();
+  std::string line = "OK\r\n";
+  r.port.onUartRx((const uint8_t *)line.data(), 4, r.now);
+  r.bridge.tick(r.now);
+  TEST_ASSERT_EQUAL(0, (int)r.got.chunks.size());  // not quiet yet
+  r.run(5);
+  TEST_ASSERT_EQUAL(1, (int)r.got.chunks.size());
+  TEST_ASSERT_EQUAL_STRING("OK\r\n", r.got.bytes.c_str());
+
+  std::string burst = pattern(150);
+  r.port.onUartRx((const uint8_t *)burst.data(), 150, r.now);
+  r.bridge.tick(r.now);
+  r.bus.step(r.now);
+  TEST_ASSERT_EQUAL(3, (int)r.got.chunks.size());  // two full batches at once
+  TEST_ASSERT_EQUAL(64, r.got.chunks[1]);
+  r.run(5);
+  TEST_ASSERT_EQUAL(4, (int)r.got.chunks.size());
+  TEST_ASSERT_EQUAL(22, r.got.chunks[3]);
+  TEST_ASSERT_EQUAL_STRING(("OK\r\n" + burst).c_str(), r.got.bytes.c_str());
+  TEST_ASSERT_EQUAL_UINT32(154, r.port.stats().fromDevice);
+  TEST_ASSERT_EQUAL_UINT32(154, r.link.stats().received);
+  TEST_ASSERT_EQUAL_UINT32(0, r.link.stats().lost);
+}
+
+static void test_device_bytes_overflow_is_counted() {
+  Rig r;
+  r.configure();
+  std::string big = pattern(300);
+  TEST_ASSERT_EQUAL_UINT16(256, r.port.onUartRx((const uint8_t *)big.data(), 300, r.now));
+  TEST_ASSERT_EQUAL_UINT32(44, r.port.stats().rxFull);
+}
+
+namespace {
+struct DropOnce {
+  bool done = false;
+  static bool drop(void *ctx, const CanardCANFrame &f, int from, int) {
+    DropOnce &d = *static_cast<DropOnce *>(ctx);
+    if (d.done || from != 1 || !isType(f, PUNDERWORKS_SERIAL_DATA_ID)) return false;
+    d.done = true;
+    return true;
+  }
+};
+}  // namespace
+
+static void test_lost_device_messages_are_counted() {
+  Rig r;
+  r.configure();
+  DropOnce d;
+  r.bus.setDrop(DropOnce::drop, &d);
+  for (const char *s : {"a", "b", "c"}) {
+    r.port.onUartRx((const uint8_t *)s, 1, r.now);
+    r.run(5);
+  }
+  TEST_ASSERT_EQUAL_STRING("bc", r.got.bytes.c_str());
+  TEST_ASSERT_EQUAL_UINT32(1, r.link.stats().lost);
+}
+
+static void test_data_for_other_nodes_is_ignored_by_the_host() {
+  Rig r;
+  r.configure();
+  uint8_t tid = 0;
+  r.rawData(r.bridgeNode, &tid, kOther, 0, 0, "no");  // to another host
+  r.rawData(r.bridgeNode, &tid, kAmidala, 2, 1, "no");  // a port with no link
+  r.rawData(r.other, &tid, kAmidala, 0, 0, "no");  // from a node with no link
+  TEST_ASSERT_EQUAL_UINT32(0, r.link.stats().received);
+}
+
+// ---- Loss of either end
+
+static void test_bridge_forgets_a_host_that_goes_offline() {
+  Rig r;
+  r.configure();
+  r.amidala.stop();
+  r.run(Node::kOfflineMs + 1100);
+  TEST_ASSERT_EQUAL_UINT8(0, r.port.host());
+  TEST_ASSERT_EQUAL_UINT32(1, r.bridge.stats().hostsLost);
+  const uint8_t b = 'x';
+  TEST_ASSERT_EQUAL_UINT16(0, r.port.onUartRx(&b, 1, r.now));
+}
+
+static void test_host_notices_a_lost_bridge() {
+  Rig r;
+  r.configure();
+  r.bridgeNode.stop();
+  r.run(Node::kOfflineMs + 1100);
+  TEST_ASSERT_FALSE(r.link.configured());
+  TEST_ASSERT_EQUAL_UINT16(0, r.link.allowance());
+}
+
+static void test_refused_sends_are_retried() {
+  Rig r;
+  r.configure();
+  // A full libcanard pool or an offline node refuses broadcasts; the bytes
+  // stay queued.
+  r.bridgeNode.stop();
+  std::string s = "keep";
+  r.port.onUartRx((const uint8_t *)s.data(), 4, r.now);
+  r.run(10);
+  TEST_ASSERT_TRUE(r.bridge.stats().sendFailed > 0);
+  TEST_ASSERT_EQUAL_UINT16(4, r.port.pendingToHost());
+
+  r.amidala.stop();
+  r.link.write((const uint8_t *)s.data(), 4);
+  r.host.tick(r.now);
+  TEST_ASSERT_EQUAL_UINT32(1, r.host.stats().sendFailed);
+  TEST_ASSERT_EQUAL_UINT16(4, r.link.queued());
+}
+
+static void test_tables_have_limits() {
+  Small n;
+  SerialBridge b;
+  FakeUart u;
+  uint8_t rx[4], tx[4];
+  SerialBridgePort p0(0, rx, 4, tx, 4, u), p0b(0, rx, 4, tx, 4, u), p1(1, rx, 4, tx, 4, u),
+      p2(2, rx, 4, tx, 4, u), p3(3, rx, 4, tx, 4, u), p4(4, rx, 4, tx, 4, u);
+  TEST_ASSERT_TRUE(b.add(p0));
+  TEST_ASSERT_FALSE(b.add(p0b));
+  TEST_ASSERT_TRUE(b.add(p1) && b.add(p2) && b.add(p3));
+  TEST_ASSERT_FALSE(b.add(p4));
+  b.tick(0);  // not attached: harmless
+
+  SerialHost h;
+  SerialLink l0(5, 0, rx, 4), l0b(5, 0, rx, 4), l1(5, 1, rx, 4), l2(6, 0, rx, 4), l3(7, 0, rx, 4),
+      l4(8, 0, rx, 4);
+  TEST_ASSERT_FALSE(h.add(l0));  // not attached
+  TEST_ASSERT_TRUE(h.attach(n));
+  TEST_ASSERT_TRUE(h.add(l0));
+  TEST_ASSERT_FALSE(h.add(l0b));
+  TEST_ASSERT_TRUE(h.add(l1) && h.add(l2) && h.add(l3));
+  TEST_ASSERT_FALSE(h.add(l4));
+}
+
+int main(int, char **) {
+  UNITY_BEGIN();
+  RUN_TEST(test_ring_wraps_and_fills);
+  RUN_TEST(test_nothing_flows_before_a_host_configures);
+  RUN_TEST(test_configure_makes_the_caller_host_and_grants_credit);
+  RUN_TEST(test_configure_errors);
+  RUN_TEST(test_configure_needs_a_host_and_times_out);
+  RUN_TEST(test_malformed_configure_answer);
+  RUN_TEST(test_host_to_device_stays_within_credit);
+  RUN_TEST(test_write_refuses_what_does_not_fit);
+  RUN_TEST(test_credit_repeats_every_second);
+  RUN_TEST(test_stale_and_foreign_credit_is_ignored);
+  RUN_TEST(test_unacknowledged_messages_are_capped);
+  RUN_TEST(test_bridge_counts_gaps_overruns_and_ignores_strangers);
+  RUN_TEST(test_device_bytes_batch_by_size_and_quiet);
+  RUN_TEST(test_device_bytes_overflow_is_counted);
+  RUN_TEST(test_lost_device_messages_are_counted);
+  RUN_TEST(test_data_for_other_nodes_is_ignored_by_the_host);
+  RUN_TEST(test_bridge_forgets_a_host_that_goes_offline);
+  RUN_TEST(test_host_notices_a_lost_bridge);
+  RUN_TEST(test_refused_sends_are_retried);
+  RUN_TEST(test_tables_have_limits);
+  return UNITY_END();
+}
