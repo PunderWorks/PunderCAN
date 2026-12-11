@@ -91,6 +91,14 @@ void loop() {
 C3; [examples/esp32_node](examples/esp32_node) is a complete sketch. Other MCUs implement
 `CanBus` themselves and can reuse `BusMonitor` for stats and bus-off handling.
 
+Every image should carry a PunderWorks app descriptor, which names the board and version for
+firmware updates and feeds GetNodeInfo:
+
+```cpp
+PUNDERCAN_APP_DESCRIPTOR(kAppDesc, "com.punderworks.body", 1, 0, 3, 2, 0, 1, 0);  // hw 1.0-1.3, sw 2.0.1
+node.setIdentity(punder_can::identityFrom(kAppDesc, hwMinor));
+```
+
 The node keeps a table of the other nodes (`find`, `findByName`, `NodeListener` events) and makes
 requests with `node.client().call(...)`. The design, including what each part guarantees, is in
 [docs/design.md](docs/design.md#node-core-pr-3).

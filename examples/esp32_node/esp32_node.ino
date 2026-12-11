@@ -5,6 +5,7 @@
 // Wire a CAN transceiver to TX_PIN / RX_PIN and pick a free node ID.
 #include <Arduino.h>
 
+#include "punder_can/app_descriptor.h"
 #include "punder_can/esp32/esp32_twai_bus.h"
 #include "punder_can/static_node.h"
 
@@ -13,6 +14,12 @@ using namespace punder_can;
 static const int TX_PIN = 5;
 static const int RX_PIN = 4;
 static const uint8_t NODE_ID = 100;
+static const uint8_t HW_MINOR = 0;  // this board's hardware revision
+
+// This image's app descriptor: board name, hardware 1.0-1.255, version
+// 0.1.0. Amidala reads it from the image before offering an update, and
+// GetNodeInfo reports it through identityFrom().
+PUNDERCAN_APP_DESCRIPTOR(kAppDesc, "com.punderworks.example", 1, 0, 255, 0, 1, 0, 0);
 
 static Esp32TwaiBus bus;
 static SmallNode node;
@@ -28,11 +35,7 @@ void setup() {
     return;
   }
 
-  Identity id;
-  id.name = "com.punderworks.example";
-  id.swMajor = 0;
-  id.swMinor = 1;
-  node.setIdentity(id);
+  node.setIdentity(identityFrom(kAppDesc, HW_MINOR));
   node.start(NODE_ID, &bus, millis());
 }
 
