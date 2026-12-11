@@ -7,12 +7,12 @@ CAN bus needs to agree on, so no board repo keeps its own copy of the protocol.
 
 ## Status
 
-**Early.** The DSDL and generated code are here; the node core is next. The design is in
+**Early.** The DSDL, the generated code and the node core are here; the ESP32 adapter is next. The design is in
 [docs/design.md](docs/design.md), and the work lands as separate PRs:
 
 1. Skeleton: library manifest, native tests, CI *(done)*
-2. DSDL and generated code: the `punderworks.*` types move here from DroidPowerSense *(this)*
-3. Node core: NodeStatus, GetNodeInfo, a node table, a request client, subscription routing
+2. DSDL and generated code: the `punderworks.*` types move here from DroidPowerSense *(done)*
+3. Node core: NodeStatus, GetNodeInfo, a node table, a request client, subscription routing *(this)*
 4. ESP32 TWAI adapter with bus stats and the standard bit timing
 5. Later: firmware update over CAN, serial bridging, text commands, safety stop
 
@@ -45,6 +45,43 @@ pinned tag:
 lib_deps =
 	https://github.com/PunderWorks/PunderCAN.git#v0.1.0
 ```
+
+A board builds one node, hands it every received frame, and ticks it from its loop:
+
+```cpp
+#include <punder_can/static_node.h>
+#include <punderworks.power.Event.h>
+
+punder_can::SmallNode node;   // or AmidalaNode; all storage inside, no heap
+
+void onEvent(void *, punder_can::Node &, const CanardRxTransfer &t) {
+  punderworks_power_Event e;
+  if (!punderworks_power_Event_decode(&t, &e)) { /* react */ }   // decode before returning
+}
+
+void setup() {
+  punder_can::Identity id;
+  id.name = "com.punderworks.body";
+  node.setIdentity(id);
+  punder_can::Subscription s;
+  s.type = CanardTransferTypeBroadcast;
+  s.dataTypeId = PUNDERWORKS_POWER_EVENT_ID;
+  s.signature = PUNDERWORKS_POWER_EVENT_SIGNATURE;
+  s.handler = onEvent;
+  node.subscribe(s);
+  node.start(20, &bus, millis());   // bus: the board's CAN adapter (a CanBus that can also receive)
+}
+
+void loop() {
+  CanardCANFrame f;
+  while (bus.receive(&f)) node.onFrame(f, millis());
+  node.tick(millis());
+}
+```
+
+The node keeps a table of the other nodes (`find`, `findByName`, `NodeListener` events) and makes
+requests with `node.client().call(...)`. The design, including what each part guarantees, is in
+[docs/design.md](docs/design.md#node-core-pr-3).
 
 ## Changing a definition
 

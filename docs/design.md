@@ -153,7 +153,8 @@ DPS adopted this in [DroidPowerSense #40](https://github.com/PunderWorks/DroidPo
 
 ### API
 
-Status: proposed for PR 3, under review by the Amidala session. Names may still change.
+Status: implemented in PR 3, after review by the Amidala session. The headers in
+`src/punder_can/` are authoritative; this is their outline.
 
 ```cpp
 namespace punder_can {
@@ -303,11 +304,12 @@ public:
   State state() const;
   uint8_t nodeId() const;       // 0 when off
   uint32_t nowMs() const;       // the time of the frame or tick being handled
+  uint32_t uptimeS() const;     // since start(), as published
 
   const NodeInfo *find(uint8_t id) const;
   const NodeInfo *findByName(const char *name, uint8_t after = 0) const;  // online nodes, by ID order
-  uint8_t nodeCount() const;
-  const NodeInfo &nodeAt(uint8_t i) const;
+  uint8_t nodeCapacity() const;
+  const NodeInfo &nodeAt(uint8_t i) const;   // i < nodeCapacity(); id 0 = a free row
 
   struct Stats {
     uint32_t txQueueFull;       // broadcasts, responses or calls libcanard couldn't queue
@@ -317,7 +319,7 @@ public:
     uint32_t idConflicts;
     uint32_t ownIdEchoes;       // frames with our source ID that weren't a conflict
   };
-  Stats stats() const;
+  const Stats &stats() const;
 
 protected:
   struct Storage;               // pointers and sizes, filled by StaticNode
@@ -498,6 +500,20 @@ The STM32C092 is the constraint. Targets: node core plus libcanard at most 12 KB
 2 KB RAM, plus the pool (1 KB on the bridge). CI checks this by building a minimal STM32 example
 and printing its size. The check starts as a report; it becomes a hard limit later, by your call.
 
+Measured for PR 3 (arm-none-eabi-gcc 9.3.1, `-mcpu=cortex-m0plus -Os`, `--gc-sections`, newlib
+nano). The image was a minimal `main` with a `SmallNode`, start, onFrame and tick:
+
+| | Flash | RAM |
+|---|---|---|
+| Whole image | 11,540 B | 2,404 B |
+| Empty `main` baseline | 484 B | 132 B |
+| **Node core + libcanard + the types it uses** | **≈ 11.0 KB** | **≈ 2.2 KB** |
+
+The `SmallNode` object is 2,216 B of RAM, of which 1,024 B is the pool, so it sits within budget.
+GetNodeInfo answers and replies use a stack-allocated `uavcan_protocol_GetNodeInfoResponse` of
+about 380 B: size the bridge's stack for it. The CI size job comes with PR 4, which also adds the
+cross-compile environments.
+
 ## ESP32 TWAI adapter (PR 4)
 
 `punder_can::Esp32TwaiBus : CanBus`, built from Amidala's `TwaiCanBus` (legacy `driver/twai.h`,
@@ -614,6 +630,22 @@ order anything. Urgency comes from the priority field. Safety stop goes at prior
 
   ESP32 targets write their inactive OTA slot, with rollback. The STM32 bridge needs its own CAN
   bootloader. Devices behind a bridge are never flashed over CAN.
+- **Image source (decided 2026-12-10):** daughter-board images reach Amidala only by browser
+  upload; Amidala releases bundle none. Amidala will probably stage an upload in PSRAM, not flash.
+  So the `file.GetInfo` / `file.Read` server reads through a small interface, not a filesystem:
+
+  ```cpp
+  class ImageSource {
+  public:
+    virtual ~ImageSource() {}
+    virtual const char *path() const = 0;   // what BeginFirmwareUpdate names
+    virtual uint32_t size() const = 0;
+    // Up to len bytes at offset; returns the count (0 at the end), or -1 on error.
+    virtual int32_t read(uint32_t offset, uint8_t *buf, uint16_t len) = 0;
+  };
+  ```
+
+  Only Amidala serves images; the STM32 bridge never does.
 - **App descriptor:** a fixed-layout struct in every image:
   - magic;
   - board name;
