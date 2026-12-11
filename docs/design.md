@@ -147,7 +147,7 @@ Why not a git submodule:
 The copy keeps DPS self-contained and builds offline. The CI diff gives the same guarantee as a
 submodule: DPS can't drift from PunderCAN unnoticed.
 
-This is a DPS change, for the DPS session to make once PR 2 is merged.
+DPS adopted this in [DroidPowerSense #40](https://github.com/PunderWorks/DroidPowerSense/pull/40), pinned to PunderCAN `709cd5b`.
 
 ## Node core (PR 3)
 
@@ -521,7 +521,7 @@ phase segment 2 and SJW 3. The STM32 is 0.8 % off.
 Changes this needs elsewhere, reported to those sessions and not made from here:
 
 - Amidala moves from the IDF macro to the PunderCAN struct when it adopts the library.
-- DPS changes `CAN_TIMING` from 81.25 % to 80 %.
+- DPS changes `CAN_TIMING` from 81.25 % to 80 %: [DroidPowerSense #39](https://github.com/PunderWorks/DroidPowerSense/pull/39).
 
 Alternatives considered:
 
