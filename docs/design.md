@@ -1155,7 +1155,7 @@ bootloader's 1.5 s listening phase).
   board that never restarted. A real image takes several seconds.
 - `scripts/stamp_image.py`, tested, and `scripts/count_descriptors.py` taught to report the stamp.
 
-## CAPI exchange
+## CAPI exchange (done: #18, v0.4.0)
 
 The Capabilities API (CAPI, in PunderWorks/CapabilitiesAPI) is a line protocol boards speak on
 serial: discovery (`CAPI,*,WHO?,<nonce>`), descriptions, settings. Over CAN the same lines go to one
@@ -1215,6 +1215,17 @@ about 7 blocks for it until the last frame arrives.
 - `CapiExchangeClient::send(node, dest, line, index, timeoutMs, callback, ctx)`: encodes, calls
   once, and gives the callback the reply line and `more`. Eight slots, no heap. An answer that
   doesn't decode reads as no reply.
+
+### CapabilitiesAPI
+
+CapabilitiesAPI v0.1.0 builds on these helpers in its header-only `capabilities/pundercan/exchange.h`:
+`PunderCanBoard` wraps `CapiExchangeServer` around a `capabilities::Board`, and
+`PunderCanClientPort` wraps `CapiExchangeClient` and the node table as a `CapiClient` port. Boards
+add both libraries; PunderCAN doesn't depend on CapabilitiesAPI, so the dependency runs one way.
+
+The adapter `static_assert`s `capi::kMaxRequest` (63), `capi::kMaxReply` (179) and
+`CapiExchangeClient::kSlots` (8). The two sizes are fixed by the type anyway; changing the slot
+count breaks CapabilitiesAPI's build, so coordinate it there first.
 
 ## Decisions log
 
