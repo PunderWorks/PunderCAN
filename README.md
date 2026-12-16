@@ -23,7 +23,7 @@ work lands as separate PRs:
 9. STM32 bridge CAN bootloader: image stamp and check, handoff, boot decision *(core done, v0.3.0;
    the STM32 adapters live in DroidCANBridge)*
 10. CAPI exchange: `CapiExchangeServer` and `CapiExchangeClient`, CAPI lines over CAN *(done, v0.4.0;
-    used by CapabilitiesAPI v0.1.0)*
+    used by CapabilitiesAPI v0.1.0 and later)*
 
 ## The PunderWorks CAN bus
 
@@ -61,7 +61,7 @@ A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN
 ```ini
 lib_deps =
 	https://github.com/PunderWorks/PunderCAN.git#v0.4.0
-	https://github.com/PunderWorks/CapabilitiesAPI.git#v0.1.0
+	https://github.com/PunderWorks/CapabilitiesAPI.git#v0.2.0
 ```
 
 PunderCAN itself doesn't depend on CapabilitiesAPI: the adapter depends on PunderCAN, and boards

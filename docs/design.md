@@ -1218,7 +1218,7 @@ about 7 blocks for it until the last frame arrives.
 
 ### CapabilitiesAPI
 
-CapabilitiesAPI v0.1.0 builds on these helpers in its header-only `capabilities/pundercan/exchange.h`:
+CapabilitiesAPI (v0.1.0 and later) builds on these helpers in its header-only `capabilities/pundercan/exchange.h`:
 `PunderCanBoard` wraps `CapiExchangeServer` around a `capabilities::Board`, and
 `PunderCanClientPort` wraps `CapiExchangeClient` and the node table as a `CapiClient` port. Boards
 add both libraries; PunderCAN doesn't depend on CapabilitiesAPI, so the dependency runs one way.
