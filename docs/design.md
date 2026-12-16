@@ -641,8 +641,8 @@ uses.
 
 The register itself is [`docs/ids.md`](ids.md).
 
-Every PunderWorks block sits in 20600–20789 (messages) and 218–239 (services), which upstream
-doesn't use. DPS's IDs are already inside them.
+Every PunderWorks block sits in 20600–20789 (messages) and 218–239 or 243–255 (services), which
+upstream doesn't use. DPS's IDs are already inside them.
 
 | Family | Namespace | Messages | Services | Notes |
 |---|---|---|---|---|
@@ -653,7 +653,8 @@ doesn't use. DPS's IDs are already inside them.
 | Body | `punderworks.body` | 20680–20699 | 234–235 | |
 | Wireless (WirelessCAN) | `punderworks.wireless` | 20700–20719 | 236–237 | Link stats |
 | Audio (Amidala) | `punderworks.audio` | 20720–20739 | 238–239 | Play, Control, Status |
-| Reserved | | 20740–20789, 20800–20999 | 200–209, 243–255 | Assigned through `docs/ids.md` by PR |
+| Capabilities API | `punderworks.capi` | 20740–20759 | 243–244 | CAPI lines (Exchange) |
+| Reserved | | 20760–20789, 20800–20999 | 200–209, 245–255 | Assigned through `docs/ids.md` by PR |
 
 Arbitration only compares type IDs between frames of the same priority, so these blocks don't
 order anything. Urgency comes from the priority field. Safety stop goes at priority 8, or lower
@@ -1154,6 +1155,67 @@ bootloader's 1.5 s listening phase).
   board that never restarted. A real image takes several seconds.
 - `scripts/stamp_image.py`, tested, and `scripts/count_descriptors.py` taught to report the stamp.
 
+## CAPI exchange
+
+The Capabilities API (CAPI, in PunderWorks/CapabilitiesAPI) is a line protocol boards speak on
+serial: discovery (`CAPI,*,WHO?,<nonce>`), descriptions, settings. Over CAN the same lines go to one
+node, so a board runs one CAPI handler for both links. The line format, checksums and commands are
+CAPI's (its `docs/serial.md`, "CAN"); PunderCAN only carries the lines.
+
+`punderworks.capi.Exchange` (service 243, in the `punderworks.capi` block):
+
+```
+uint8 index              # which reply line to return; 0 runs the request
+uint8[<=63] line         # request line, checksum included
+---
+bool more                # another reply line follows
+void7
+uint8[<=179] line        # one reply line, checksum included; empty = no reply
+```
+
+- **One line per call.** A CAPI reply can be several lines. Index 0 runs the request and returns
+  line 0; index N > 0 returns line N, rebuilt on demand, so the board keeps no state between
+  calls. The client keeps asking with the next index while `more` is set.
+- **Writes run once.** A write (SET, SAVE, RESET, MOVE, HOME, RELAX) runs only at index 0; at any
+  other index the board returns an empty line. Calls are never resent (`tries` 1), as with text
+  commands.
+- **Silence is an empty line.** Where serial would say nothing (wrong board id, bad checksum, an
+  index past the end), the board answers with an empty line and `more` false. A node without the
+  service doesn't answer at all: the call times out (CAPI's client waits 500 ms) and the node shows
+  as "not reporting". Discovery walks the node table and calls each node, with no random delay.
+- **Sizes.** Each array is the last field of its half, so it has no length prefix (tail-array
+  optimisation). `void7` keeps the reply line byte-aligned for anyone reading a capture. The
+  longest request is 64 B (10 frames), the longest reply 180 B (26 frames). 179 is CAPI's serial
+  limit: any line that fits on serial fits on CAN.
+- **Priority 16**, as text commands.
+
+### TX budget
+
+Every frame waiting to go out takes one 32 B block of libcanard's pool until it's sent, so a reply
+of n bytes holds 1 + ⌈(n + 2 − 7) / 7⌉ blocks (n + 2 for the transfer CRC; one frame for n ≤ 7):
+
+| Reply line | Encoded | Frames = TX blocks |
+|---|---|---|
+| 20 chars | 21 B | 4 |
+| 60 chars | 61 B | 9 |
+| 120 chars | 121 B | 18 |
+| 179 chars | 180 B | 26 |
+
+`SmallNode` has 32 blocks, so a full-length line only goes out when little else is queued; when it
+can't be queued, `CapiExchangeServer::stats().replyFailed` counts it and the client times out. CAPI
+asks a board to have room for its own longest reply line: on a `SmallNode`-class board, keep lines
+short. `BridgeNode` (64) and `AmidalaNode` (128) have room. The client receiving a reply holds
+about 7 blocks for it until the last frame arrives.
+
+### Code
+
+- `CapiExchangeServer` (boards): `attach(node, handler)`; the handler gets the line
+  (NUL-terminated, valid only during the call), the index and the caller's node ID, and fills a
+  reply line and `more`. An empty line is always sent with `more` false.
+- `CapiExchangeClient::send(node, dest, line, index, timeoutMs, callback, ctx)`: encodes, calls
+  once, and gives the callback the reply line and `more`. Eight slots, no heap. An answer that
+  doesn't decode reads as no reply.
+
 ## Decisions log
 
 | Decision | Status |
@@ -1171,3 +1233,4 @@ bootloader's 1.5 s listening phase).
 | Text commands: service 232, the board's own command strings, never resent, result and optional reply | Proposed |
 | Serial bridging: Data and Credit messages, Configure service, one host per port, credit only host to device | Proposed |
 | STM32 bridge: 32 KB CAN bootloader, single app slot with a stamped CRC-32, handoff record in RAM | Proposed |
+| CAPI exchange: service 243 in a new `punderworks.capi` block, one CAPI line per call by index, never resent | Proposed |

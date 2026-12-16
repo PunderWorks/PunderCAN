@@ -1,0 +1,22 @@
+#
+# One CAPI (Capabilities API) text line exchange with one node: the same lines a board reads and
+# writes on its serial port, so it runs one handler for both links. The line format is
+# CapabilitiesAPI's (docs/serial.md, "CAN"); PunderCAN doesn't parse it. See docs/design.md,
+# "CAPI exchange".
+#
+# Index 0 carries out the request and returns reply line 0. Index N > 0 returns reply line N,
+# rebuilt on demand, so the board keeps no state between calls. A write (SET, SAVE, RESET, MOVE,
+# HOME, RELAX) runs only at index 0: at any other index the board returns an empty line and doesn't
+# run it. Where serial would stay silent (wrong board id, bad checksum, index past the end), the
+# board returns an empty line with more = false. Callers never resend (one try), so a late answer
+# can't run a write twice.
+#
+
+uint8 index                 # which reply line to return; 0 runs the request
+uint8[<=63] line            # the request line, printable ASCII, checksum included, no line ending
+
+---
+
+bool more                   # true if the reply has a line after this one
+void7
+uint8[<=179] line           # one reply line, checksum included, no line ending; empty = no reply

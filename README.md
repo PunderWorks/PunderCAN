@@ -22,6 +22,7 @@ separate PRs:
 8. Serial bridging: `SerialBridge` (DroidCANBridge) and `SerialLink` (host) *(done, v0.3.0)*
 9. STM32 bridge CAN bootloader: image stamp and check, handoff, boot decision *(core done, v0.3.0;
    the STM32 adapters live in DroidCANBridge)*
+10. CAPI exchange: `CapiExchangeServer` and `CapiExchangeClient`, CAPI lines over CAN
 
 ## The PunderWorks CAN bus
 

@@ -71,6 +71,8 @@ TYPES = [
     "punderworks.serial.Data",
     "punderworks.serial.Credit",
     "punderworks.serial.Configure",
+    # Capabilities API (CAPI) lines
+    "punderworks.capi.Exchange",
 ]
 
 LIBCANARD_FILES = ["canard.c", "canard.h", "canard_internals.h"]

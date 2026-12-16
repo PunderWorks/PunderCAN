@@ -19,7 +19,8 @@ share a bus with third-party DroneCAN gear.
 | Body controller | `punderworks.body` | 20680–20699 | 234–235 |
 | Wireless (WirelessCAN) | `punderworks.wireless` | 20700–20719 | 236–237 |
 | Audio (Amidala) | `punderworks.audio` | 20720–20739 | 238–239 |
-| Reserved for new families | | 20740–20789, 20800–20999 | 200–209, 243–255 |
+| Capabilities API (CAPI) | `punderworks.capi` | 20740–20759 | 243–244 |
+| Reserved for new families | | 20760–20789, 20800–20999 | 200–209, 245–255 |
 
 A family that fills its block gets a second block from the reserved ranges, recorded here.
 
@@ -39,6 +40,7 @@ A family that fills its block gets a second block from the reserved ranges, reco
 | 20640 | Message | `punderworks.serial.Data` | `0x153BB66E14A5A226` | PunderCAN v0.3 |
 | 20641 | Message | `punderworks.serial.Credit` | `0x7C83E040E66E3D92` | PunderCAN v0.3 |
 | 228 | Service | `punderworks.serial.Configure` | `0xB50B1A20DAA6CC1B` | PunderCAN v0.3 |
+| 243 | Service | `punderworks.capi.Exchange` | `0x09E325B64DB7F950` | PunderCAN v0.4 |
 
 These four are frozen: DroidPowerSense boards using them are already built.
 

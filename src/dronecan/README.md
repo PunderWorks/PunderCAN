@@ -36,6 +36,7 @@ Types (plus the types they contain):
 - `punderworks.serial.Data`
 - `punderworks.serial.Credit`
 - `punderworks.serial.Configure`
+- `punderworks.capi.Exchange`
 
 Licences: libcanard and the DSDL definitions are MIT (`LICENSE-libcanard`,
 `LICENSE-DSDL`). The generator is (L)GPLv3, but its output is MIT under the
