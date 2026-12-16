@@ -2,6 +2,7 @@
 #include "punderworks.audio.Control.h"
 #include "punderworks.audio.Play.h"
 #include "punderworks.audio.Status.h"
+#include "punderworks.capi.Exchange.h"
 #include "punderworks.command.Text.h"
 #include "punderworks.power.BoardStatus.h"
 #include "punderworks.power.Command.h"
