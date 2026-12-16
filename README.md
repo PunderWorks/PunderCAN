@@ -8,9 +8,9 @@ CAN bus needs to agree on, so no board repo keeps its own copy of the protocol.
 ## Status
 
 **In use from v0.1.0.** The DSDL, the generated code, the node core, the ESP32 adapter, firmware
-update over CAN, the safety stop, text commands, serial bridging and the STM32 bridge bootloader's
-core are here. The design is in [docs/design.md](docs/design.md), and the work lands as
-separate PRs:
+update over CAN, the safety stop, text commands, serial bridging, the STM32 bridge bootloader's
+core and the CAPI exchange are here. The design is in [docs/design.md](docs/design.md), and the
+work lands as separate PRs:
 
 1. Skeleton: library manifest, native tests, CI *(done)*
 2. DSDL and generated code: the `punderworks.*` types move here from DroidPowerSense *(done)*
@@ -22,7 +22,8 @@ separate PRs:
 8. Serial bridging: `SerialBridge` (DroidCANBridge) and `SerialLink` (host) *(done, v0.3.0)*
 9. STM32 bridge CAN bootloader: image stamp and check, handoff, boot decision *(core done, v0.3.0;
    the STM32 adapters live in DroidCANBridge)*
-10. CAPI exchange: `CapiExchangeServer` and `CapiExchangeClient`, CAPI lines over CAN
+10. CAPI exchange: `CapiExchangeServer` and `CapiExchangeClient`, CAPI lines over CAN *(done, v0.4.0;
+    used by CapabilitiesAPI v0.1.0)*
 
 ## The PunderWorks CAN bus
 
@@ -43,6 +44,7 @@ separate PRs:
 | R2D2BodyController | ESP32-C3 body controller | Receives commands from Amidala |
 | [WirelessCAN](https://github.com/PunderWorks/WirelessCAN) | ESP32-C3 CAN-over-ESP-NOW bridge | Forwards frames between buses |
 | [DroidCANBridge](https://github.com/PunderWorks/DroidCANBridge) | STM32C092 CAN-to-UART bridge | Gives serial-only devices a CAN endpoint |
+| [CapabilitiesAPI](https://github.com/PunderWorks/CapabilitiesAPI) | Library (v0.1.0 and later) | Carries CAPI lines over CAN with `punderworks.capi.Exchange` |
 
 ## Using it
 
@@ -50,8 +52,20 @@ Add it to a PlatformIO environment with a pinned tag:
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.3.1
+	https://github.com/PunderWorks/PunderCAN.git#v0.4.0
 ```
+
+A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN adapter,
+`capabilities/pundercan/exchange.h`, explicitly (it isn't part of `CapabilitiesAPI.h`):
+
+```ini
+lib_deps =
+	https://github.com/PunderWorks/PunderCAN.git#v0.4.0
+	https://github.com/PunderWorks/CapabilitiesAPI.git#v0.1.0
+```
+
+PunderCAN itself doesn't depend on CapabilitiesAPI: the adapter depends on PunderCAN, and boards
+without CAPI don't pull it in.
 
 A board builds one node, hands it every received frame, and ticks it from its loop:
 
