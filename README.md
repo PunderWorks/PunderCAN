@@ -31,6 +31,7 @@ work lands as separate PRs:
 13. Wireless link status: `punderworks.wireless.LinkStatus`, in C and Rust *(done, v0.7.0)*
 14. Sizes the board picks: StaticNode's `MaxPins`, `StaticSerialHost<MaxLinks, InfoSlots>`, and an
     `AmidalaNode` that tracks a full bus *(done, v0.8.0)*
+15. NodeStatus read from its frame, so it holds no libcanard pool on a full bus *(done, v0.8.1)*
 
 ## The PunderWorks CAN bus
 
@@ -59,7 +60,7 @@ Add it to a PlatformIO environment with a pinned tag:
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.8.0
+	https://github.com/PunderWorks/PunderCAN.git#v0.8.1
 ```
 
 A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN adapter,
@@ -67,7 +68,7 @@ A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.8.0
+	https://github.com/PunderWorks/PunderCAN.git#v0.8.1
 	https://github.com/PunderWorks/CapabilitiesAPI.git#v0.2.0
 ```
 
@@ -142,7 +143,7 @@ Rust boards add the crate from the same tag:
 
 ```toml
 [dependencies]
-pundercan = { git = "https://github.com/PunderWorks/PunderCAN", tag = "v0.8.0" }
+pundercan = { git = "https://github.com/PunderWorks/PunderCAN", tag = "v0.8.1" }
 ```
 
 It is `no_std` with no heap. A board keeps its own state, parameter table, flash glue and update
