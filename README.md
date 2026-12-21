@@ -32,6 +32,8 @@ work lands as separate PRs:
 14. Sizes the board picks: StaticNode's `MaxPins`, `StaticSerialHost<MaxLinks, InfoSlots>`, and an
     `AmidalaNode` that tracks a full bus *(done, v0.8.0)*
 15. NodeStatus read from its frame, so it holds no libcanard pool on a full bus *(done, v0.8.1)*
+16. GetNodeInfo asks spread by node ID, and requests answered without libcanard, so a full bus can
+    start together *(done, v0.8.2)*
 
 ## The PunderWorks CAN bus
 
@@ -60,7 +62,7 @@ Add it to a PlatformIO environment with a pinned tag:
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.8.1
+	https://github.com/PunderWorks/PunderCAN.git#v0.8.2
 ```
 
 A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN adapter,
@@ -68,7 +70,7 @@ A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.8.1
+	https://github.com/PunderWorks/PunderCAN.git#v0.8.2
 	https://github.com/PunderWorks/CapabilitiesAPI.git#v0.2.0
 ```
 
@@ -143,7 +145,7 @@ Rust boards add the crate from the same tag:
 
 ```toml
 [dependencies]
-pundercan = { git = "https://github.com/PunderWorks/PunderCAN", tag = "v0.8.1" }
+pundercan = { git = "https://github.com/PunderWorks/PunderCAN", tag = "v0.8.2" }
 ```
 
 It is `no_std` with no heap. A board keeps its own state, parameter table, flash glue and update
