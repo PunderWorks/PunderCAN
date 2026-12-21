@@ -14,7 +14,9 @@ board carries its own copy of the protocol. It holds:
 - a small DroneCAN node core with no Arduino or heap dependency;
 - thin bus adapters for the MCUs we use, starting with the ESP32 TWAI.
 
-DroidPowerSense stays in Rust and takes only the DSDL from here.
+Rust boards (DroidPowerSense, WirelessCAN) get the same from the `pundercan` crate in `rust/`: the
+types, the wire encoding and the firmware-update logic, as `no_std` Rust. See
+[Rust crate](#rust-crate-v060).
 
 ## The bus
 
@@ -32,9 +34,9 @@ DroidPowerSense stays in Rust and takes only the DSDL from here.
 | Board | MCU / stack | Uses |
 |---|---|---|
 | Amidala V2 / V2 Lite | ESP32-S3, Arduino (pioarduino 55.03.39, IDF 5.5) | Everything: DSDL code, node core, TWAI adapter, later the firmware-update server |
-| DroidPowerSense | ESP32-C5, Rust (esp-hal) | The DSDL only |
+| DroidPowerSense | ESP32-C5, Rust (esp-hal) | The Rust crate (`rust/`) |
 | R2D2BodyController | ESP32-C3 SuperMini, Arduino | DSDL code, node core, TWAI adapter |
-| WirelessCAN | ESP32-C3 | TWAI adapter and the node core for its own status. It forwards other nodes' frames raw, without decoding them. |
+| WirelessCAN | ESP32-C3, Rust | The Rust crate (`rust/`) for its own node. It forwards other nodes' frames raw, without decoding them. |
 | DroidCANBridge | STM32C092, small flash and RAM | DSDL code and node core, with its own FDCAN adapter in its repo |
 
 ## Layers
@@ -77,9 +79,11 @@ src/dronecan/             Generated: libcanard + types. Never edited by hand.
 src/punder_can/           Node core (C++)
 src/punder_can/esp32/     TWAI adapter, compiled only when ESP_PLATFORM is defined
 scripts/gen_dronecan.py   Generator (ported from Amidala, same pins)
-scripts/check_ids.py      Checks dsdl/ against docs/ids.md (IDs, blocks, frozen signatures)
+scripts/check_ids.py      Checks dsdl/ and the Rust types against docs/ids.md (IDs, blocks, frozen signatures)
 scripts/native_sanitizers.py, coverage.sh, coverage_flags.py
 test/                     Native unit tests, including a simulated multi-node bus
+test/fixtures/            Golden data both languages' tests read (the app descriptor)
+rust/                     The pundercan crate for Rust boards (no_std; cargo test on the host)
 docs/                     This file, ids.md, protocol notes
 ```
 
@@ -121,33 +125,13 @@ Amidala's set plus:
   headers.
 - After this lands, DroidPowerSense takes its DSDL from this repo. See the next section.
 
-### How DroidPowerSense tracks the DSDL (recommendation)
+### How DroidPowerSense tracks the DSDL
 
-DPS is Rust and doesn't use the generated C code. Its signature test
-(`src/core/tests/dsdl_signatures.rs`) loads `../../dsdl` relative to the crate, next to standard
-types it keeps in `tests/fixtures/dsdl`. **Recommended: a checked-in copy, verified in CI against a
-pinned PunderCAN commit.** This is the pattern Amidala's generator already uses for upstream
-pins.
-
-1. DPS keeps `dsdl/punderworks/` as an exact copy of PunderCAN's `dsdl/punderworks/`: the whole
-   namespace, so the check is a plain directory diff.
-2. A one-line file, `dsdl/PUNDERCAN_COMMIT`, names the PunderCAN commit it was copied from.
-   `dsdl/README.md` says the folder is a copy and is never edited in DPS.
-3. A DPS CI job checks out PunderCAN at that commit and runs
-   `diff -r dsdl/punderworks <checkout>/dsdl/punderworks`, failing on any difference.
-4. To change a type, change it here first: new DSDL, register row, regenerated code. Then DPS bumps
-   the pin and copies the folder in one PR. Its signature test keeps checking its Rust constants
-   against the copy.
-
-Why not a git submodule:
-- `cargo test` from a plain clone would find no DSDL unless the clone was recursive.
-- Every DPS CI job would need `submodules: true`.
-- A dirty or detached submodule is easy to commit by accident.
-
-The copy keeps DPS self-contained and builds offline. The CI diff gives the same guarantee as a
-submodule: DPS can't drift from PunderCAN unnoticed.
-
-DPS adopted this in [DroidPowerSense #40](https://github.com/PunderWorks/DroidPowerSense/pull/40), pinned to PunderCAN `709cd5b`.
+Until v0.6.0, DPS kept a checked-in copy of `dsdl/punderworks/`, diffed in its CI against a pinned
+PunderCAN commit ([DroidPowerSense #40](https://github.com/PunderWorks/DroidPowerSense/pull/40)).
+From v0.6.0 it depends on the [Rust crate](#rust-crate-v060) by tag instead and drops the copy, the
+pin and its own signature test: the crate's CI checks the Rust types against this repo's `dsdl/`
+and the register.
 
 ## Node core (PR 3)
 
@@ -1274,6 +1258,46 @@ The adapter `static_assert`s `capi::kMaxRequest` (63), `capi::kMaxReply` (179) a
 `CapiExchangeClient::kSlots` (8). The two sizes are fixed by the type anyway; changing the slot
 count breaks CapabilitiesAPI's build, so coordinate it there first.
 
+## Rust crate (v0.6.0)
+
+DroidPowerSense started in Rust with its own DroneCAN code, and WirelessCAN is Rust too. So that
+the Rust boards share one implementation, as the C++ boards share `src/`, the generic parts of
+DPS's `dps-core` moved here as the `pundercan` crate in `rust/`.
+
+- **What it holds.** `dronecan`: the wire encoding (bits, float16, the transfer CRC), frames,
+  splitting transfers into frames and reassembling them, the bit timing, the standard types the
+  boards use and the `punderworks.*` types; `param` (GetSet and ExecuteOpcode over a board's
+  `ParamTable`) and `node` (NodeStatus during an update, the GetNodeInfo response).
+  `update`: the app descriptor and its scanner, the ESP image check, the update marker, the
+  transfer from `BeginFirmwareUpdate` to the restart, and confirm-or-roll-back. `crc32`.
+- **What stays in each board.** Its own state in messages, its parameter table, its flash and OTA
+  glue, and its rules for when an update may start, must stop and may restart
+  (`update::transfer::Conditions`; DPS: start only with the load idle and the battery not
+  critical, abort on a load cutoff). The chip ID, the slot's sector size and the marker's flash
+  sector are parameters.
+- **Same rules as the C++ core.** `no_std`, no heap, `sha2` the only dependency. The firmware
+  update follows [Firmware update](#firmware-update-done-prs-69-v020): the same timeouts, the same
+  10 s healthy / 60 s deadline confirm rules. The update marker keeps its `DPUM` magic, so an image
+  updated across the move keeps its marker.
+- **Types by hand, checked twice.** The types are written by hand for now (generation from the
+  DSDL is a follow-up). Each declares `NAME`, `ID` and `SIGNATURE`. `tests/dsdl_signatures.rs`
+  recomputes every signature from this repo's `dsdl/` and from the standard definitions in
+  `rust/tests/fixtures/dsdl` (copied at the generator's DSDL pin, which the test checks), and
+  `scripts/check_ids.py` checks each Rust PunderWorks type against [`docs/ids.md`](ids.md). The
+  crate may implement fewer types than the register lists.
+- **The app descriptor matches byte for byte.** `test/fixtures/app_descriptor.hex` is one golden
+  descriptor that the C++ test and the Rust test both decode.
+- **CI.** The `rust` job runs `cargo fmt --check`, clippy with `-D warnings`, `cargo test`, and
+  builds for `riscv32imac` (ESP32-C5) and `riscv32imc` (ESP32-C3), with the toolchain pinned in
+  `rust/rust-toolchain.toml` (1.100.1). It is in `CI Result`'s `needs`.
+- **One version for both languages.** The crate's version is the library's and ships in the same
+  tag: `pundercan = { git = "https://github.com/PunderWorks/PunderCAN", tag = "v0.6.0" }`. A
+  release note lists any changed signature, since DPS, Amidala and every board using a type move
+  together.
+- **License.** The crate is MIT, like the rest of PunderCAN. The code came from DroidPowerSense,
+  which is GPL-2.0-only; Jessica, the sole author of DPS's `src/core`, relicensed the moved
+  modules as MIT for this crate on 2026-12-21. DPS itself keeps its license.
+
 ## Decisions log
 
 | Decision | Status |
@@ -1294,3 +1318,5 @@ count breaks CapabilitiesAPI's build, so coordinate it there first.
 | STM32 bridge: 32 KB CAN bootloader, single app slot with a stamped CRC-32, handoff record in RAM | Proposed |
 | CAPI exchange: service 243 in a new `punderworks.capi` block, one CAPI line per call by index, never resent | Proposed |
 | Serial port info: service 229, the builder's label and a shared profile table, answered by `SerialBridge` | Decided |
+| Shared Rust crate `pundercan` in `rust/`, moved from DPS's `dps-core`; types by hand first, generation later; one tag for both languages (Jessica, 2026-12-21). Replaces "DPS takes only DSDL" for Rust boards | Decided |
+| The moved `dps-core` modules relicensed from GPL-2.0-only to MIT for PunderCAN (Jessica, sole author of DPS `src/core`, 2026-12-21) | Decided |

@@ -1,0 +1,9 @@
+# The golden PunderWorks app descriptor (docs/design.md, "App descriptor"): 80 bytes as hex, 16 per
+# line. Both the C++ test (test/test_app_descriptor) and the Rust test (rust/src/update/descriptor.rs)
+# decode it and expect: board "com.punderworks.example", hardware 2.1-2.3, software 1.2.3,
+# commit 0x1a2b3c4d. Never change it: a layout change takes a new layout value and a new fixture.
+50574170704473630102010301020300
+4d3c2b1a000000000000000000000000
+636f6d2e70756e646572776f726b732e
+6578616d706c65000000000000000000
+00000000000000000000000000000000

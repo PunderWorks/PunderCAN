@@ -1,0 +1,40 @@
+//! DroneCAN (UAVCAN v0) on classic CAN 2.0B: framing, serialization and the data types.
+//!
+//! - [`bit_timing`]: the PunderWorks bus timing, 1 Mbit/s sampling at 80 %.
+//! - [`bits`], [`float16`], [`crc`]: the wire encoding, matching libcanard bit for bit.
+//! - [`frame`]: 29-bit identifiers and tail bytes; [`tx`] splits a transfer into frames and
+//!   [`rx`] reassembles incoming ones.
+//! - [`types`]: the messages and services, standard and `punderworks.*`.
+//! - [`param`]: `param.GetSet` and `param.ExecuteOpcode` over a board's own table.
+//! - [`node`]: NodeStatus and GetNodeInfo helpers.
+//!
+//! The vendor definitions are in `../dsdl/punderworks/`.
+
+pub mod bit_timing;
+pub mod bits;
+pub mod crc;
+pub mod float16;
+pub mod frame;
+pub mod node;
+pub mod param;
+pub mod rx;
+pub mod tx;
+pub mod types;
+
+use frame::{Header, TransferKind};
+
+/// A filter for [`rx::Reassembler::accept`] from a list of `(data type ID, signature)` pairs:
+/// the signature for a transfer of `kind` whose type is in `types`, `None` for anything else.
+///
+/// A board lists the requests it serves (kind [`TransferKind::Request`]), the responses it waits
+/// for ([`TransferKind::Response`]) and the messages it reads ([`TransferKind::Message`]), each
+/// with its own call.
+pub fn signature_for(header: &Header, kind: TransferKind, types: &[(u16, u64)]) -> Option<u64> {
+    if header.kind != kind {
+        return None;
+    }
+    types
+        .iter()
+        .find(|(id, _)| *id == header.data_type_id)
+        .map(|(_, signature)| *signature)
+}

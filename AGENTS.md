@@ -5,7 +5,8 @@
 PunderCAN is the shared DroneCAN library for every PunderWorks board on the CAN bus: Amidala,
 DroidPowerSense, the body controller, WirelessCAN and DroidCANBridge. It owns the PunderWorks
 DSDL types, the code generated from them, a small node core and thin bus adapters, so that the
-boards cannot drift apart.
+boards cannot drift apart. Rust boards (DroidPowerSense, WirelessCAN) use the `pundercan` crate in
+`rust/`, which carries the same types and firmware-update logic.
 
 Read [docs/design.md](docs/design.md) before changing anything. It records the layers, the API and
 the decisions (license, bit timing, ID blocks). Add to it rather than re-deciding something
@@ -55,6 +56,25 @@ Generated headers are included by flat name (`<canard.h>`, `<uavcan.protocol.Nod
 
 libcanard frees a multi-frame transfer's buffers when its receive callback returns. Decode inside
 the handler and never keep the `CanardRxTransfer` pointer.
+
+## Rust crate
+
+`rust/` is the `pundercan` crate: `no_std`, no heap, `sha2` its only dependency, MIT. Its types are
+written by hand, each with `NAME`, `ID` and `SIGNATURE` constants. A DSDL change here means
+changing the Rust type too: `rust/tests/dsdl_signatures.rs` recomputes every signature from
+`dsdl/`, and `check_ids.py` checks the Rust PunderWorks types against the register. Its version
+in `rust/Cargo.toml` always equals `library.json`'s (a test checks), and it ships in the same tag.
+
+```
+cd rust
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+The toolchain is pinned in `rust/rust-toolchain.toml`. The crate builds for the ESP32-C5
+(`riscv32imac-unknown-none-elf`) and ESP32-C3 (`riscv32imc-unknown-none-elf`), and CI builds both.
+`test/fixtures/app_descriptor.hex` is decoded by both the C++ and the Rust tests: never change it.
 
 ## Testing
 
