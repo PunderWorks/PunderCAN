@@ -313,10 +313,11 @@ protected:
 // All storage inside the object; no allocation. Placement new into
 // caller-provided memory (e.g. PSRAM) works.
 template <size_t PoolBytes, uint8_t MaxNodes, uint8_t MaxSubs, uint8_t MaxListeners,
-          uint8_t MaxPending, uint8_t MaxTransferIds, uint16_t MaxRetryPayload>
+          uint8_t MaxPending, uint8_t MaxTransferIds, uint16_t MaxRetryPayload,
+          uint8_t MaxPins = Node::kDefaultPins /* 4 */>
 class StaticNode : public Node { /* arrays sized by the parameters */ };
 
-using AmidalaNode = StaticNode<4096, 16, 24, 4, 16, 32, 16>;
+using AmidalaNode = StaticNode<8192, 48, 24, 4, 64, 64, 16, 32>;  // a full bus (v0.8.0)
 using SmallNode   = StaticNode<1024, 8, 8, 2, 2, 4, 8>;     // body controller, dome
 using BridgeNode  = StaticNode<2048, 8, 12, 4, 4, 8, 8>;    // the STM32 bridge
 }
@@ -371,7 +372,8 @@ Design notes on the API:
   table keeps the reply. When it's full, a new node takes the slot of the node offline longest.
   A node that is still online is never evicted for an unpinned one. If every slot is online, the
   new node waits, ignored, until a slot frees, and `tableFull` counts it.
-- **Pinned nodes** (v0.3.1): `Node::pin(id)` marks up to 4 nodes this one must always track,
+- **Pinned nodes** (v0.3.1): `Node::pin(id)` marks up to `maxPins()` nodes this one must always
+  track (4 by default; StaticNode's `MaxPins` sets it since v0.8.0, and `AmidalaNode` has 32),
   such as a serial bridge's host. A pinned node joining a full table takes the row of the
   unpinned node heard from least recently, which gets a `kOffline` event, and `evicted` counts
   it. A pinned node's row is never reused for an unpinned one, even while it is offline, so it
@@ -724,7 +726,7 @@ changes until step 5 succeeds.
   fine: the node moves frames from libcanard's queue to the bus until the bus refuses one, keeps
   the rest, and tries again on every `tick()` and received frame. libcanard's queue is in priority
   order, so control traffic queued behind a response still goes first. A full response uses 38 of
-  `AmidalaNode`'s 128 pool blocks (4096 B in 32-byte blocks).
+  `AmidalaNode`'s 256 pool blocks (8192 B in 32-byte blocks; 128 before v0.8.0).
 
 ### App descriptor
 
@@ -1064,7 +1066,11 @@ or a serial line that used to run through the WCB. Bytes from the device's TX re
   subscriptions, routes them to up to 4 ports, and sends batches and Credit in `tick()`.
 - `SerialLink` (host): one bridged port; `configure(baud, format)`, `write()` (queued within
   credit), a callback for received bytes, and counters for lost and refused bytes. `SerialHost`
-  owns the Data and Credit subscriptions and routes them to up to 4 links. A link starts a new
+  owns the Data and Credit subscriptions and routes them to up to 4 links. Since v0.8.0 the board
+  picks the size: `StaticSerialHost<MaxLinks, InfoSlots>` (on `SerialHostBase`), with
+  `SerialHost` = `<4, 4>` and `AmidalaSerialHost` = `<32, 8>`, one link for every bridge ID.
+  `remove(link)` takes a link out: it cancels a Configure still waiting (its callback gets
+  `kCancelled`), unpins the bridge unless another link uses it, and the link can be added again. A link starts a new
   session (seq 0 both ways) when it sends Configure, keeps at most 128 messages unacknowledged,
   and ignores a Credit for messages it hasn't sent in this session.
 - A node holds one subscription per type, so a node is a bridge or a host, not both.
@@ -1110,7 +1116,7 @@ uint8[<=32] label        # printable ASCII; empty: none
   of 12 subscriptions. `UartControl` gains `baud()` and `format()`, which every adapter must
   implement (a source change for DroidCANBridge's STM32 adapter, not a wire change).
 - Host: `SerialHost::requestPortInfo(bridge, port, callback, ctx)` works for any bridge, linked or
-  not, with up to `SerialHost::kInfoSlots` (4) in flight. The callback gets a `SerialPortInfo`
+  not, with up to `kInfoSlots` in flight (4 on a `SerialHost`, 8 on an `AmidalaSerialHost`). The callback gets a `SerialPortInfo`
   (label NUL-terminated), or null on timeout or an answer that doesn't decode
   (`stats().malformed`).
 
@@ -1235,7 +1241,7 @@ of n bytes holds 1 + ⌈(n + 2 − 7) / 7⌉ blocks (n + 2 for the transfer CRC;
 `SmallNode` has 32 blocks, so a full-length line only goes out when little else is queued; when it
 can't be queued, `CapiExchangeServer::stats().replyFailed` counts it and the client times out. CAPI
 asks a board to have room for its own longest reply line: on a `SmallNode`-class board, keep lines
-short. `BridgeNode` (64) and `AmidalaNode` (128) have room. The client receiving a reply holds
+short. `BridgeNode` (64) and `AmidalaNode` (256) have room. The client receiving a reply holds
 about 7 blocks for it until the last frame arrives.
 
 ### Code
@@ -1354,6 +1360,7 @@ DPS's `dps-core` moved here as the `pundercan` crate in `rust/`.
 | STM32 bridge: 32 KB CAN bootloader, single app slot with a stamped CRC-32, handoff record in RAM | Proposed |
 | CAPI exchange: service 243 in a new `punderworks.capi` block, one CAPI line per call by index, never resent | Proposed |
 | Wireless link status: message 20700 with up to 6 nested peers, 1 Hz, priority 24 | Decided |
+| Sizes the board picks (v0.8.0): StaticNode's `MaxPins`, `StaticSerialHost<MaxLinks, InfoSlots>`; `AmidalaNode` tracks a full bus (48 rows, 32 pins, 64 pending calls, 8 KB pool) in PSRAM | Decided |
 | Serial port info: service 229, the builder's label and a shared profile table, answered by `SerialBridge` | Decided |
 | Shared Rust crate `pundercan` in `rust/`, moved from DPS's `dps-core`; types by hand first, generation later; one tag for both languages (Jessica, 2026-12-21). Replaces "DPS takes only DSDL" for Rust boards | Decided |
 | The moved `dps-core` modules relicensed from GPL-2.0-only to MIT for PunderCAN (Jessica, sole author of DPS `src/core`, 2026-12-21) | Decided |
