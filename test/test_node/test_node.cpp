@@ -302,8 +302,8 @@ static void test_get_node_info_unanswered_while_listening() {
   p.b.start(61, p.pb, 0);
   p.bus.run(0, kT0);
   p.a.start(10, p.pa, kT0);
-  // b asks a as soon as it hears a, but a can't answer until it is online.
-  p.bus.run(kT0, kOnlineAt + 1500);
+  // b asks a once it hears a and its ask delay is over.
+  p.bus.run(kT0, kOnlineAt + p.b.askDelayMs() + 1500);
   TEST_ASSERT_EQUAL(NodeInfo::Info::kKnown, p.b.find(10)->info);
   TEST_ASSERT_EQUAL_INT(1, p.eb.count(10, NodeEvent::kIdentified));
 }
@@ -444,12 +444,12 @@ static void test_pins_are_sized_by_the_board() {
 
 // Amidala on a full bus: DPS and its circuits, the body, the dome, ten
 // WirelessCAN gateways and all thirty bridges (every bridge pinned) are in
-// its table at once, and every one is identified. The other nodes get 4 KB
-// pools: they all start together and each asks GetNodeInfo of the first
-// nodes it hears, so those get about 45 requests at once, and that many
-// replies don't fit a SmallNode's 32 blocks or a BridgeNode's 64.
+// its table at once, and every one is identified. The bridges are
+// BridgeNodes and the rest SmallNodes (as the bridge bootloader is), all
+// started together, and none runs out of pool or queue: NodeStatus takes no
+// pool (v0.8.1), and the GetNodeInfo requests each owes replies to arrive
+// spread out by the askers' delays (v0.8.2).
 static void test_amidala_tracks_a_full_bus() {
-  typedef StaticNode<4096, 8, 8, 2, 2, 4, 8> Peer;
   SimBus bus;
   AmidalaNode *amidala = new AmidalaNode;
   std::vector<uint8_t> ids = {node_ids::kDpsBase, node_ids::kDpsBase + 1, node_ids::kDpsBase + 2, 20, 21};
@@ -459,9 +459,9 @@ static void test_amidala_tracks_a_full_bus() {
     TEST_ASSERT_TRUE(amidala->pin(id));
   }
   TEST_ASSERT_EQUAL(45, ids.size());
-  std::vector<Peer *> others;
+  std::vector<Node *> others;
   for (uint8_t id : ids) {
-    Peer *n = new Peer;
+    Node *n = node_ids::isBridge(id) ? static_cast<Node *>(new BridgeNode) : new SmallNode;
     Identity ident;
     ident.name = "com.punderworks.test";
     n->setIdentity(ident);
@@ -479,7 +479,11 @@ static void test_amidala_tracks_a_full_bus() {
   TEST_ASSERT_EQUAL_UINT32(0, amidala->stats().evicted);
   TEST_ASSERT_EQUAL_UINT32(0, amidala->stats().rxOutOfMemory);
   TEST_ASSERT_EQUAL_UINT32(0, amidala->stats().txQueueFull);
-  for (Peer *n : others) delete n;
+  for (Node *n : others) {
+    TEST_ASSERT_EQUAL_UINT32(0, n->stats().rxOutOfMemory);
+    TEST_ASSERT_EQUAL_UINT32(0, n->stats().txQueueFull);
+  }
+  for (Node *n : others) delete n;
   delete amidala;
 }
 
@@ -547,6 +551,82 @@ static void test_only_whole_node_status_frames_count() {
   TEST_ASSERT_EQUAL_UINT8(2, n->mode);
   TEST_ASSERT_EQUAL_UINT16(0x1234, n->vendorStatus);
   TEST_ASSERT_EQUAL_UINT32(before + 2, a.stats().rxTransfers);
+}
+
+// The ask delay comes from the node ID: every bridge ID gets its own step,
+// and no step is shared by more than two IDs.
+static void test_ask_delay_spreads_by_node_id() {
+  SimBus bus;
+  SmallNode a;
+  TEST_ASSERT_EQUAL_UINT32(0, a.askDelayMs());  // off
+  a.start(10, bus.attach(a), kT0);
+  TEST_ASSERT_EQUAL_UINT32(250, a.askDelayMs());
+  a.start(125, bus.attach(a), kT0);
+  TEST_ASSERT_EQUAL_UINT32(61 * Node::kAskStepMs, a.askDelayMs());
+  uint8_t perStep[Node::kAskSteps] = {};
+  for (uint8_t id = 1; id <= 125; id++) perStep[id % Node::kAskSteps]++;
+  for (uint8_t n : perStep) TEST_ASSERT_TRUE(n <= 2);
+  bool used[Node::kAskSteps] = {};
+  for (uint8_t id = node_ids::kBridgeMin; id <= node_ids::kBridgeMax; id++) {
+    TEST_ASSERT_FALSE(used[id % Node::kAskSteps]);
+    used[id % Node::kAskSteps] = true;
+  }
+}
+
+// GetNodeInfo requests are answered straight from their frame (v0.8.2): a
+// whole one gets a reply with its transfer ID and priority; one that isn't a
+// single empty frame, or is meant for another node, gets none.
+static void test_node_info_requests_are_answered_from_the_frame() {
+  SimBus bus;
+  SmallNode a;
+  Identity id = identity("com.punderworks.small");
+  a.setIdentity(id);
+  a.start(10, bus.attach(a), kT0);
+  uint32_t now = kOnlineAt + 100;
+  bus.run(kT0, now);
+  auto request = [](uint8_t dest, uint8_t tail, uint8_t len) {
+    CanardCANFrame f;
+    memset(&f, 0, sizeof(f));
+    f.id = ((uint32_t)CANARD_TRANSFER_PRIORITY_HIGH << 24) | ((uint32_t)UAVCAN_PROTOCOL_GETNODEINFO_ID << 16) |
+           0x8000u | ((uint32_t)dest << 8) | 0x80u | 33u | CANARD_CAN_FRAME_EFF;
+    f.data[len - 1] = tail;
+    f.data_len = len;
+    return f;
+  };
+  auto replies = [&bus]() {
+    int n = 0;
+    for (const sim::Sent &f : bus.sent()) {
+      uint32_t i = f.frame.id & CANARD_CAN_EXT_ID_MASK;
+      bool service = (i & 0x80u) != 0, req = (i & 0x8000u) != 0;
+      if (service && !req && ((i >> 16) & 0xFFu) == UAVCAN_PROTOCOL_GETNODEINFO_ID &&
+          (f.frame.data[f.frame.data_len - 1] & 0x80u))
+        n++;
+    }
+    return n;
+  };
+  uint32_t before = a.stats().rxTransfers;
+  bus.clearSent();
+  bus.inject(request(11, 0xC5, 1), now);  // for node 11
+  bus.inject(request(10, 0x85, 1), now);  // start, no end
+  bus.inject(request(10, 0xC5, 2), now);  // not empty
+  TEST_ASSERT_EQUAL_INT(0, replies());
+  TEST_ASSERT_EQUAL_UINT32(before, a.stats().rxTransfers);
+
+  bus.inject(request(10, 0xC5, 1), now);
+  TEST_ASSERT_EQUAL_INT(1, replies());
+  TEST_ASSERT_EQUAL_UINT32(before + 1, a.stats().rxTransfers);
+  const sim::Sent *first = nullptr;
+  for (const sim::Sent &f : bus.sent()) {
+    if (!first && (f.frame.id & 0x80u)) first = &f;
+  }
+  TEST_ASSERT_NOT_NULL(first);
+  uint32_t i = first->frame.id & CANARD_CAN_EXT_ID_MASK;
+  TEST_ASSERT_EQUAL_UINT8(33, (i >> 8) & 0x7F);                         // to the asker
+  TEST_ASSERT_EQUAL_UINT8(CANARD_TRANSFER_PRIORITY_HIGH, (i >> 24) & 0x1F);
+  TEST_ASSERT_EQUAL_UINT8(5, first->frame.data[first->frame.data_len - 1] & 0x1F);  // its transfer ID
+
+  bus.inject(request(10, 0xC5, 1), now + 10);  // a repeat is answered again
+  TEST_ASSERT_EQUAL_INT(2, replies());
 }
 
 // A pinned node joining a table full of online nodes takes the row of the
@@ -978,7 +1058,10 @@ static void test_a_silent_node_is_asked_again_after_it_restarts() {
   TEST_ASSERT_EQUAL_INT(1, ev.count(50, NodeEvent::kRestarted));
   TEST_ASSERT_EQUAL(NodeInfo::Info::kUnknown, a.find(50)->info);
   TEST_ASSERT_FALSE(a.find(50)->refreshing);
-  bus.step(t + 10);
+  bus.step(t + a.askDelayMs() - 10);  // waits its ask delay first
+  TEST_ASSERT_EQUAL(NodeInfo::Info::kUnknown, a.find(50)->info);
+  TEST_ASSERT_EQUAL_INT(0, bus.sentBy(0) - nodeStatusesFrom(bus, 0));
+  bus.step(t + a.askDelayMs());
   TEST_ASSERT_EQUAL(NodeInfo::Info::kAsking, a.find(50)->info);
   TEST_ASSERT_EQUAL_INT(1, bus.sentBy(0) - nodeStatusesFrom(bus, 0));
 }
@@ -1087,14 +1170,14 @@ static void test_long_names_are_cut_and_unknown_commit_is_left_out() {
   id.vcsCommit = 0;
   p.b.setIdentity(id);
   p.startBoth();
-  p.bus.run(kT0, kOnlineAt + 100);
+  p.bus.run(kT0, kOnlineAt + p.a.askDelayMs() + 100);
   InfoLog log;
   CallSpec spec;
   spec.dest = 61;
   spec.serviceId = UAVCAN_PROTOCOL_GETNODEINFO_ID;
   spec.signature = UAVCAN_PROTOCOL_GETNODEINFO_SIGNATURE;
   TEST_ASSERT_TRUE(p.a.client().call(spec, nullptr, 0, InfoLog::on, &log) != 0);
-  p.bus.deliver(kOnlineAt + 110);
+  p.bus.deliver(kOnlineAt + p.a.askDelayMs() + 110);
   TEST_ASSERT_EQUAL_INT(1, log.calls);
   TEST_ASSERT_EQUAL_size_t(80, strlen(log.name));
   TEST_ASSERT_EQUAL_UINT8(0, log.flags);
@@ -1130,7 +1213,7 @@ static void test_a_full_pool_drops_and_counts_received_transfers() {
   sender.start(20, bus.attach(sender), kT0);
   CanBus *ps = bus.attach(small);
   small.start(21, ps, kT0);
-  bus.run(kT0, kOnlineAt + 100);
+  bus.run(kT0, kOnlineAt + 1000);
   TEST_ASSERT_EQUAL_UINT16(8, small.poolStats().capacity);
   // libcanard keeps a receive-state block per (source, type) it has heard
   // from, until it cleans up stale transfers: some blocks are always in use.
@@ -1141,7 +1224,7 @@ static void test_a_full_pool_drops_and_counts_received_transfers() {
   uint8_t tid = 0;
   TEST_ASSERT_TRUE(sender.broadcast(PUNDERWORKS_SERIAL_DATA_SIGNATURE, PUNDERWORKS_SERIAL_DATA_ID, &tid, 16,
                                     payload, sizeof(payload)));
-  bus.deliver(kOnlineAt + 110);
+  bus.deliver(kOnlineAt + 1010);
   TEST_ASSERT_EQUAL(1, got);
   TEST_ASSERT_EQUAL_UINT32(0, small.stats().rxOutOfMemory);
 
@@ -1153,7 +1236,7 @@ static void test_a_full_pool_drops_and_counts_received_transfers() {
   TEST_ASSERT_TRUE(small.poolFree() < 2);
   TEST_ASSERT_TRUE(sender.broadcast(PUNDERWORKS_SERIAL_DATA_SIGNATURE, PUNDERWORKS_SERIAL_DATA_ID, &tid, 16,
                                     payload, sizeof(payload)));
-  bus.deliver(kOnlineAt + 120);
+  bus.deliver(kOnlineAt + 1020);
   TEST_ASSERT_EQUAL(1, got);
   TEST_ASSERT_TRUE(small.stats().rxOutOfMemory > 0);
   TEST_ASSERT_EQUAL_UINT16(8, small.poolStats().peak);
@@ -1188,6 +1271,8 @@ int main(int, char **) {
   RUN_TEST(test_pins_are_sized_by_the_board);
   RUN_TEST(test_amidala_tracks_a_full_bus);
   RUN_TEST(test_node_status_takes_no_pool);
+  RUN_TEST(test_ask_delay_spreads_by_node_id);
+  RUN_TEST(test_node_info_requests_are_answered_from_the_frame);
   RUN_TEST(test_only_whole_node_status_frames_count);
   RUN_TEST(test_start_rejects_bad_ids_and_null_bus);
   RUN_TEST(test_off_node_ignores_everything);
