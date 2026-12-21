@@ -19,6 +19,7 @@ uint8 PROFILE_CUSTOM = 0        # baud and format set by the builder
 uint8 PROFILE_ASTROPIXELS = 1   # AstroPixels / AstroPixelsPlus dome lighting
 uint8 PROFILE_PSI_PRO = 2       # PSI Pro Connected
 uint8 PROFILE_MAESTRO = 3       # Pololu Maestro servo controller
+uint8 PROFILE_HCR = 4           # Human Cyborg Relations (HCR) Vocalizer
 uint8 profile
 
 uint32 baud                     # the baud rate in use now

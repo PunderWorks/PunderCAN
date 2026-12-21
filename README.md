@@ -54,7 +54,7 @@ Add it to a PlatformIO environment with a pinned tag:
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.5.0
+	https://github.com/PunderWorks/PunderCAN.git#v0.5.1
 ```
 
 A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN adapter,
@@ -62,7 +62,7 @@ A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.5.0
+	https://github.com/PunderWorks/PunderCAN.git#v0.5.1
 	https://github.com/PunderWorks/CapabilitiesAPI.git#v0.2.0
 ```
 
