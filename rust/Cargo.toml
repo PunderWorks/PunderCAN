@@ -3,7 +3,7 @@
 # on the host. See ../docs/design.md, "Rust crate".
 [package]
 name = "pundercan"
-version = "0.8.1"
+version = "0.8.2"
 description = "PunderWorks DroneCAN types, framing and firmware-update logic for no_std Rust boards."
 edition = "2024"
 rust-version = "1.100"
