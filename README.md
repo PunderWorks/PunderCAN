@@ -26,6 +26,8 @@ work lands as separate PRs:
     used by CapabilitiesAPI v0.1.0 and later)*
 11. Serial port info: a bridge port's label and device profile (`punderworks.serial.GetPortInfo`),
     and the static node IDs in `punder_can/node_ids.h` *(done, v0.5.0)*
+12. Rust crate: `pundercan` in [rust/](rust), the types, wire encoding and firmware-update logic for
+    Rust boards, moved from DroidPowerSense
 
 ## The PunderWorks CAN bus
 
@@ -42,9 +44,9 @@ work lands as separate PRs:
 | Repo | Board | Uses CAN for |
 |---|---|---|
 | [Amidala](https://github.com/PunderWorks/Amidala) | ESP32-S3 droid controller (V2 and later) | Talks to power boards and other nodes; will serve firmware updates |
-| [DroidPowerSense](https://github.com/PunderWorks/DroidPowerSense) | ESP32-C5 battery monitor and cutoff (Rust) | Takes its DSDL from here |
+| [DroidPowerSense](https://github.com/PunderWorks/DroidPowerSense) | ESP32-C5 battery monitor and cutoff (Rust) | The Rust crate |
 | R2D2BodyController | ESP32-C3 body controller | Receives commands from Amidala |
-| [WirelessCAN](https://github.com/PunderWorks/WirelessCAN) | ESP32-C3 CAN-over-ESP-NOW bridge | Forwards frames between buses |
+| [WirelessCAN](https://github.com/PunderWorks/WirelessCAN) | ESP32-C3 CAN-over-ESP-NOW bridge (Rust) | The Rust crate for its own node; forwards frames between buses |
 | [DroidCANBridge](https://github.com/PunderWorks/DroidCANBridge) | STM32C092 CAN-to-UART bridge | Gives serial-only devices a CAN endpoint |
 | [CapabilitiesAPI](https://github.com/PunderWorks/CapabilitiesAPI) | Library (v0.1.0 and later) | Carries CAPI lines over CAN with `punderworks.capi.Exchange` |
 
@@ -131,11 +133,26 @@ The node keeps a table of the other nodes (`find`, `findByName`, `NodeListener` 
 requests with `node.client().call(...)`. The design, including what each part guarantees, is in
 [docs/design.md](docs/design.md#node-core-pr-3).
 
+### Rust boards
+
+Rust boards add the crate from the same tag:
+
+```toml
+[dependencies]
+pundercan = { git = "https://github.com/PunderWorks/PunderCAN", tag = "v0.6.0" }
+```
+
+It is `no_std` with no heap. A board keeps its own state, parameter table, flash glue and update
+rules, and hands them to the crate through `ParamTable` and `update::transfer::{Board, Slot,
+Conditions}`. See [docs/design.md](docs/design.md#rust-crate-v060).
+
 ## Changing a definition
 
 Any change to a DSDL field (not to comments or constants) changes the type's data type signature,
 which seeds the multi-frame transfer CRC. Every board that sends or receives that type must update
 together, or receivers silently drop its multi-frame transfers. IDs that have shipped never change.
+The Rust crate's types are written by hand: change the matching Rust type in the same PR (its
+signature test fails until you do).
 
 ## Development
 
@@ -152,6 +169,12 @@ scripts/coverage.sh --fail-under 80
 scripts/size_m0.sh
 ```
 
+The Rust crate needs only rustup (the toolchain is pinned in `rust/rust-toolchain.toml`):
+
+```bash
+cd rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
 ### Adding or changing a type
 
 `src/dronecan/` is generated from [`dsdl/`](dsdl) and never edited by hand. The generator needs
@@ -162,7 +185,9 @@ scripts/size_m0.sh
 2. Regenerate: `python3 scripts/gen_dronecan.py`
 3. Run `python3 scripts/check_ids.py`. It prints the new type's signature; add its row to the
    register's *Assigned* table.
-4. Commit the DSDL, the register row and the regenerated `src/dronecan/` together.
+4. If the Rust crate implements the type, change its Rust type to match (`cargo test` in `rust/`
+   checks the signature).
+5. Commit the DSDL, the register row, the regenerated `src/dronecan/` and any Rust change together.
 
 CI regenerates and fails on any difference, and fails if a type doesn't match its register row.
 A shipped type's fields never change: add a new type instead.

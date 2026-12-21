@@ -1,0 +1,16 @@
+# The PunderWorks DroneCAN crate for Rust boards (DroidPowerSense, WirelessCAN): the same types,
+# wire encoding and firmware-update logic as PunderCAN's C++ library, as plain no_std code tested
+# on the host. See ../docs/design.md, "Rust crate".
+[package]
+name = "pundercan"
+version = "0.5.0"
+description = "PunderWorks DroneCAN types, framing and firmware-update logic for no_std Rust boards."
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/PunderWorks/PunderCAN"
+publish = false
+
+[dependencies]
+# The SHA-256 an ESP image carries, checked before switching to a received firmware image.
+sha2 = { version = "0.11", default-features = false }

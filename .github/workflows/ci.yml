@@ -182,10 +182,48 @@ jobs:
 
   # ── The only required check on main ───────────────────────────────────────
   # Add every new job to `needs`, or it won't block merges.
+  # ── Rust crate (rust/) ────────────────────────────────────────────────────
+  # The toolchain comes from rust/rust-toolchain.toml (rustup installs the
+  # pinned release, its components and the bare-metal targets). The
+  # signature test reads ../dsdl and ../scripts/gen_dronecan.py, and the
+  # descriptor test ../test/fixtures, so it runs inside the full checkout.
+  rust:
+    name: Rust Crate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build for the ESP32-C5 and ESP32-C3 (no_std)
+        run: |
+          cargo build --locked --release --target riscv32imac-unknown-none-elf
+          cargo build --locked --release --target riscv32imc-unknown-none-elf
+
   ci-result:
     name: CI Result
     if: always()
-    needs: [test, dsdl, esp32, size]
+    needs: [test, dsdl, esp32, size, rust]
     runs-on: ubuntu-latest
 
     steps:

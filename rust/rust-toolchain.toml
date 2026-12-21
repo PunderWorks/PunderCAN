@@ -1,0 +1,5 @@
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+# The ESP32-C5 (DroidPowerSense) and ESP32-C3 (WirelessCAN): CI builds the crate for both.
+targets = ["riscv32imac-unknown-none-elf", "riscv32imc-unknown-none-elf"]

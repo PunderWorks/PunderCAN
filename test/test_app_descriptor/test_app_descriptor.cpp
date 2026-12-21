@@ -1,7 +1,9 @@
 // Native tests for the app descriptor, its scanner and identityFrom().
+#include <stdio.h>
 #include <string.h>
 #include <unity.h>
 
+#include <string>
 #include <vector>
 
 #include "punder_can/app_descriptor.h"
@@ -162,8 +164,49 @@ static void test_identity_from_descriptor() {
   TEST_ASSERT_EQUAL_UINT8(2, id.hwMinor);
 }
 
+// The golden descriptor in test/fixtures/app_descriptor.hex, which the Rust
+// crate's test decodes too: both languages read the same 80 bytes.
+static std::vector<uint8_t> golden() {
+  std::string path = __FILE__;
+  path = path.substr(0, path.find_last_of('/')) + "/../fixtures/app_descriptor.hex";
+  FILE *f = fopen(path.c_str(), "r");
+  TEST_ASSERT_NOT_NULL_MESSAGE(f, path.c_str());
+  std::vector<uint8_t> bytes;
+  char line[128];
+  while (fgets(line, sizeof(line), f)) {
+    if (line[0] == '#') continue;
+    for (const char *p = line; p[0] && p[1] && p[0] != '\n'; p += 2) {
+      unsigned v = 0;
+      TEST_ASSERT_EQUAL(1, sscanf(p, "%2x", &v));
+      bytes.push_back((uint8_t)v);
+    }
+  }
+  fclose(f);
+  return bytes;
+}
+
+static void test_golden_fixture_decodes() {
+  std::vector<uint8_t> b = golden();
+  TEST_ASSERT_EQUAL(sizeof(AppDescriptor), b.size());
+  AppDescriptor d;
+  memcpy(&d, b.data(), sizeof(d));
+  TEST_ASSERT_TRUE(appDescriptorValid(d));
+  TEST_ASSERT_EQUAL_STRING("com.punderworks.example", d.board);
+  TEST_ASSERT_EQUAL_UINT8(2, d.hwMajor);
+  TEST_ASSERT_EQUAL_UINT8(1, d.hwMinorMin);
+  TEST_ASSERT_EQUAL_UINT8(3, d.hwMinorMax);
+  TEST_ASSERT_EQUAL_UINT8(1, d.swMajor);
+  TEST_ASSERT_EQUAL_UINT8(2, d.swMinor);
+  TEST_ASSERT_EQUAL_UINT8(3, d.swPatch);
+  TEST_ASSERT_EQUAL_HEX32(0x1a2b3c4d, d.vcsCommit);
+  AppDescriptorScanner s;
+  s.feed(b.data(), b.size());
+  TEST_ASSERT_EQUAL_UINT32(1, s.count());
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_golden_fixture_decodes);
   RUN_TEST(test_layout_matches_the_design);
   RUN_TEST(test_validity);
   RUN_TEST(test_fits);

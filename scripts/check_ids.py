@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-check_ids.py: checks dsdl/punderworks/ against the ID register, docs/ids.md.
+check_ids.py: checks dsdl/punderworks/ and the Rust crate against the ID
+register, docs/ids.md.
 
     python3 scripts/gen_dronecan.py      # fetches pydronecan into the cache
     python3 scripts/check_ids.py
@@ -12,6 +13,10 @@ sharing an ID, fails too. Since signatures are computed from the DSDL text
 (with pydronecan, the same code the generator uses), editing a field of a
 registered type fails this check until the register row changes as well,
 which is the point: shipped signatures don't change.
+
+The Rust crate (rust/) declares its PunderWorks types by hand, each with a
+NAME, ID and SIGNATURE constant. Each one must match its register row too;
+the crate may implement fewer types than the register lists.
 """
 
 import argparse
@@ -22,6 +27,7 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REGISTER = os.path.join(REPO, "docs", "ids.md")
 DSDL = os.path.join(REPO, "dsdl", "punderworks")
+RUST_TYPES = os.path.join(REPO, "rust", "src", "dronecan", "types", "punderworks")
 
 MESSAGE = "Message"
 SERVICE = "Service"
@@ -121,6 +127,55 @@ def check(types, blocks, assigned):
     return errors
 
 
+_RUST_IMPL = re.compile(
+    r"impl\s+(Message|Service)\s+for\s+(\w+)\s*\{(.*?)\n\}", re.S)
+_RUST_CONST = re.compile(r"const\s+(NAME|ID|SIGNATURE)\s*:\s*[^=]+=\s*([^;]+);")
+
+
+def parse_rust(text):
+    """Each `impl Message|Service for T { const NAME ...; const ID ...; const SIGNATURE ...; }`
+    in Rust source, as (full_name, id, kind, signature). Raises ValueError for an impl missing
+    one of the three."""
+    out = []
+    for kind, rust_name, body in _RUST_IMPL.findall(text):
+        consts = dict(_RUST_CONST.findall(body))
+        missing = [k for k in ("NAME", "ID", "SIGNATURE") if k not in consts]
+        if missing:
+            raise ValueError("impl %s for %s has no %s" % (kind, rust_name, ", ".join(missing)))
+        name = consts["NAME"].strip().strip('"')
+        dtid = int(consts["ID"].replace("_", ""), 0)
+        sig = int(consts["SIGNATURE"].replace("_", ""), 0)
+        out.append((name, dtid, kind, sig))
+    return out
+
+
+def check_rust(rust_types, assigned):
+    """rust_types: [(full_name, id, kind, signature)] from the crate. Returns a list of errors."""
+    errors = []
+    rows = {name: (dtid, kind, sig) for dtid, kind, name, sig in assigned}
+    for name, dtid, kind, sig in rust_types:
+        row = rows.get(name)
+        if row is None:
+            errors.append("rust: %s (%s %d) has no row in docs/ids.md" % (name, kind, dtid))
+            continue
+        if row[0] != dtid or row[1] != kind:
+            errors.append("rust: %s is %s %d, docs/ids.md says %s %d" % (name, kind, dtid, row[1], row[0]))
+        if row[2] != sig:
+            errors.append("rust: %s signature is 0x%016X, docs/ids.md says 0x%016X"
+                          % (name, sig, row[2]))
+    return errors
+
+
+def load_rust_types(root=RUST_TYPES):
+    out = []
+    for dirpath, _, files in os.walk(root):
+        for f in sorted(files):
+            if f.endswith(".rs"):
+                with open(os.path.join(dirpath, f)) as fh:
+                    out.extend(parse_rust(fh.read()))
+    return out
+
+
 def load_types(cache):
     sys.path.insert(0, os.path.join(cache, "pydronecan"))
     import dronecan.dsdl as dsdl  # noqa: E402  (from the generator's pinned checkout)
@@ -143,12 +198,13 @@ def main():
     with open(REGISTER) as f:
         blocks, assigned = parse_register(f.read())
     types = load_types(cache)
-    errors = check(types, blocks, assigned)
+    rust_types = load_rust_types()
+    errors = check(types, blocks, assigned) + check_rust(rust_types, assigned)
     for e in errors:
         print("error: " + e)
     if errors:
         sys.exit(1)
-    print("%d types match docs/ids.md" % len(types))
+    print("%d types match docs/ids.md (%d of them in the Rust crate)" % (len(types), len(rust_types)))
 
 
 if __name__ == "__main__":

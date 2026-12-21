@@ -129,3 +129,58 @@ class CheckTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+RUST = """
+impl Message for Event {
+    const NAME: &'static str = "punderworks.power.Event";
+    const ID: u16 = 20600;
+    const SIGNATURE: u64 = 0x50A5_2C45_A550_3BD1;
+}
+
+impl Payload for Event {
+    const MAX_SIZE: usize = 4;
+}
+
+impl Service for Command {
+    const NAME: &'static str = "punderworks.power.Command";
+    const ID: u8 = 220;
+    const SIGNATURE: u64 = 0x5337_2AA6_3BFF_A665;
+    type Request = CommandRequest;
+    type Response = CommandResponse;
+}
+"""
+
+
+class RustTest(unittest.TestCase):
+    def setUp(self):
+        _, self.assigned = c.parse_register(REGISTER)
+
+    def test_parses_impls_with_underscored_hex(self):
+        self.assertEqual(c.parse_rust(RUST), [EVENT, COMMAND])
+
+    def test_matching_types_pass(self):
+        self.assertEqual(c.check_rust(c.parse_rust(RUST), self.assigned), [])
+
+    def test_a_subset_of_the_register_is_fine(self):
+        self.assertEqual(c.check_rust([EVENT], self.assigned), [])
+
+    def test_wrong_signature_id_or_kind(self):
+        bad_sig = ("punderworks.power.Event", 20600, c.MESSAGE, 1)
+        self.assertIn("signature", c.check_rust([bad_sig], self.assigned)[0])
+        bad_id = ("punderworks.power.Event", 20601, c.MESSAGE, EVENT[3])
+        self.assertIn("20601", c.check_rust([bad_id], self.assigned)[0])
+        bad_kind = ("punderworks.power.Command", 220, c.MESSAGE, COMMAND[3])
+        self.assertIn("Message 220", c.check_rust([bad_kind], self.assigned)[0])
+
+    def test_unregistered_type(self):
+        extra = ("punderworks.serial.Data", 20640, c.MESSAGE, 5)
+        self.assertIn("no row", c.check_rust([extra], self.assigned)[0])
+
+    def test_an_impl_missing_a_constant_is_an_error(self):
+        with self.assertRaises(ValueError):
+            c.parse_rust("impl Message for X {\n    const ID: u16 = 1;\n}\n")
+
+    def test_the_real_crate_parses(self):
+        names = [t[0] for t in c.load_rust_types()]
+        self.assertIn("punderworks.power.Event", names)
