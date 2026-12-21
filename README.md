@@ -9,7 +9,7 @@ CAN bus needs to agree on, so no board repo keeps its own copy of the protocol.
 
 **In use from v0.1.0.** The DSDL, the generated code, the node core, the ESP32 adapter, firmware
 update over CAN, the safety stop, text commands, serial bridging, the STM32 bridge bootloader's
-core, the CAPI exchange and serial port info are here. The design is in [docs/design.md](docs/design.md), and the
+core, the CAPI exchange, serial port info and the Rust crate are here. The design is in [docs/design.md](docs/design.md), and the
 work lands as separate PRs:
 
 1. Skeleton: library manifest, native tests, CI *(done)*
@@ -27,7 +27,7 @@ work lands as separate PRs:
 11. Serial port info: a bridge port's label and device profile (`punderworks.serial.GetPortInfo`),
     and the static node IDs in `punder_can/node_ids.h` *(done, v0.5.0)*
 12. Rust crate: `pundercan` in [rust/](rust), the types, wire encoding and firmware-update logic for
-    Rust boards, moved from DroidPowerSense
+    Rust boards, moved from DroidPowerSense *(done, v0.6.0)*
 
 ## The PunderWorks CAN bus
 
@@ -56,7 +56,7 @@ Add it to a PlatformIO environment with a pinned tag:
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.5.1
+	https://github.com/PunderWorks/PunderCAN.git#v0.6.0
 ```
 
 A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN adapter,
@@ -64,7 +64,7 @@ A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.5.1
+	https://github.com/PunderWorks/PunderCAN.git#v0.6.0
 	https://github.com/PunderWorks/CapabilitiesAPI.git#v0.2.0
 ```
 
