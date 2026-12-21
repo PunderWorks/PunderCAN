@@ -74,6 +74,8 @@ TYPES = [
     "punderworks.serial.GetPortInfo",
     # Capabilities API (CAPI) lines
     "punderworks.capi.Exchange",
+    # WirelessCAN gateways
+    "punderworks.wireless.LinkStatus",
 ]
 
 LIBCANARD_FILES = ["canard.c", "canard.h", "canard_internals.h"]

@@ -1,0 +1,15 @@
+#
+# One peer of a WirelessCAN node's ESP-NOW network, as LinkStatus reports it. No ID: nested only.
+#
+
+uint8 ROLE_GATEWAY = 0      # CAN wire and air
+uint8 ROLE_AIR_NODE = 1     # air only, a full node (client library, node mode)
+uint8 ROLE_MONITOR = 2      # air only, receives everything (client library, monitor mode)
+
+uint8 node_id               # from the peer's HELLO; 0 if it has none
+uint8 role                  # ROLE_*; values are permanent once shipped (WirelessCAN's HELLO role byte)
+int8 rssi_dbm               # of the last packet received from it
+uint16 last_heard_ms        # saturates at 65535, which means "long ago", not a wrap
+uint32 packets_rx
+uint32 packets_lost         # sequence gaps
+uint32 packets_duplicate

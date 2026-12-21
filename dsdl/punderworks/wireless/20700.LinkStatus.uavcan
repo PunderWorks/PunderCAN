@@ -1,0 +1,13 @@
+#
+# Published by each WirelessCAN gateway (and any ESP-NOW air node) once a second, priority 24.
+# Counters are since boot and wrap.
+#
+
+uint32 frames_to_air        # CAN frames this node sent over ESP-NOW
+uint32 frames_from_air      # CAN frames this node received over ESP-NOW
+uint32 wire_tx_dropped      # frames from the air dropped because the wire transmit queue was full
+uint32 air_tx_failed        # ESP-NOW unicasts not acknowledged after the radio's retries
+uint16 loop_suspect         # frames from the wire matching one this node put on the wire from the
+                            # air in the last 50 ms: another gateway is on the same wire
+uint8 channel               # Wi-Fi channel in use
+Peer[<=6] peers             # last field: tail array, nothing may follow it

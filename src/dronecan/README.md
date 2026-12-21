@@ -38,6 +38,7 @@ Types (plus the types they contain):
 - `punderworks.serial.Configure`
 - `punderworks.serial.GetPortInfo`
 - `punderworks.capi.Exchange`
+- `punderworks.wireless.LinkStatus`
 
 Licences: libcanard and the DSDL definitions are MIT (`LICENSE-libcanard`,
 `LICENSE-DSDL`). The generator is (L)GPLv3, but its output is MIT under the

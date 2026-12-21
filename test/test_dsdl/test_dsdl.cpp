@@ -16,6 +16,7 @@
 #include <punderworks.serial.Credit.h>
 #include <punderworks.serial.Data.h>
 #include <punderworks.serial.GetPortInfo.h>
+#include <punderworks.wireless.LinkStatus.h>
 #include <punderworks.power.Command.h>
 #include <punderworks.power.Event.h>
 #include <punderworks.power.GetBatteryPreset.h>
@@ -55,6 +56,7 @@ struct Wire {
   punderworks_serial_Data serialData;
   punderworks_serial_Credit credit;
   punderworks_serial_ConfigureRequest configureReq;
+  punderworks_wireless_LinkStatus linkStatus;
 
   // Moves every frame queued on `from` to the other peer.
   void deliver(Peer &from, uint64_t usec) {
@@ -75,6 +77,7 @@ bool accept(const CanardInstance *, uint64_t *sig, uint16_t id, CanardTransferTy
     if (id == PUNDERWORKS_PROTOCOL_SAFETY_ID) { *sig = PUNDERWORKS_PROTOCOL_SAFETY_SIGNATURE; return true; }
     if (id == PUNDERWORKS_SERIAL_DATA_ID) { *sig = PUNDERWORKS_SERIAL_DATA_SIGNATURE; return true; }
     if (id == PUNDERWORKS_SERIAL_CREDIT_ID) { *sig = PUNDERWORKS_SERIAL_CREDIT_SIGNATURE; return true; }
+    if (id == PUNDERWORKS_WIRELESS_LINKSTATUS_ID) { *sig = PUNDERWORKS_WIRELESS_LINKSTATUS_SIGNATURE; return true; }
     return false;
   }
   if (id == PUNDERWORKS_POWER_COMMAND_ID) { *sig = PUNDERWORKS_POWER_COMMAND_SIGNATURE; return true; }
@@ -111,6 +114,7 @@ void onTransfer(CanardInstance *, CanardRxTransfer *t) {
   case PUNDERWORKS_SERIAL_DATA_ID: bad = punderworks_serial_Data_decode(t, &w.serialData); break;
   case PUNDERWORKS_SERIAL_CREDIT_ID: bad = punderworks_serial_Credit_decode(t, &w.credit); break;
   case PUNDERWORKS_SERIAL_CONFIGURE_ID: bad = punderworks_serial_ConfigureRequest_decode(t, &w.configureReq); break;
+  case PUNDERWORKS_WIRELESS_LINKSTATUS_ID: bad = punderworks_wireless_LinkStatus_decode(t, &w.linkStatus); break;
   default: break;
   }
   w.decodeFailed = bad;
@@ -495,6 +499,66 @@ static void test_signature_mismatch_drops_multi_frame() {
   TEST_ASSERT_FALSE(w.got);
 }
 
+// LinkStatus at its 6-peer cap: the peers are the tail array (no length
+// prefix), so 19 + 6 * 17 = 121 bytes on the wire, 18 frames. The generated
+// MAX_SIZE (122) counts the prefix a nested copy would have.
+static void test_wireless_link_status_full() {
+  TEST_ASSERT_EQUAL_UINT16(20700, PUNDERWORKS_WIRELESS_LINKSTATUS_ID);
+  TEST_ASSERT_EQUAL_HEX64(0x93741448FD1375F5ull, PUNDERWORKS_WIRELESS_LINKSTATUS_SIGNATURE);
+  // WirelessCAN's HELLO role byte uses the same numbers.
+  TEST_ASSERT_EQUAL_UINT8(0, PUNDERWORKS_WIRELESS_PEER_ROLE_GATEWAY);
+  TEST_ASSERT_EQUAL_UINT8(1, PUNDERWORKS_WIRELESS_PEER_ROLE_AIR_NODE);
+  TEST_ASSERT_EQUAL_UINT8(2, PUNDERWORKS_WIRELESS_PEER_ROLE_MONITOR);
+  TEST_ASSERT_EQUAL(17, PUNDERWORKS_WIRELESS_PEER_MAX_SIZE);
+  TEST_ASSERT_EQUAL(122, PUNDERWORKS_WIRELESS_LINKSTATUS_MAX_SIZE);
+
+  Wire w;
+  init(w);
+  punderworks_wireless_LinkStatus msg;
+  memset(&msg, 0, sizeof(msg));
+  msg.frames_to_air = 0xDEADBEEF;
+  msg.frames_from_air = 12345;
+  msg.wire_tx_dropped = 3;
+  msg.air_tx_failed = 4;
+  msg.loop_suspect = 0xFFFF;
+  msg.channel = 11;
+  msg.peers.len = 6;
+  for (uint8_t i = 0; i < 6; i++) {
+    punderworks_wireless_Peer &p = msg.peers.data[i];
+    p.node_id = (uint8_t)(40 + i);
+    p.role = (uint8_t)(i % 3);
+    p.rssi_dbm = (int8_t)(-40 - i * 10);
+    p.last_heard_ms = i == 5 ? 65535 : (uint16_t)(i * 100);
+    p.packets_rx = 1000u * i;
+    p.packets_lost = i;
+    p.packets_duplicate = 0x80000000u + i;
+  }
+  uint8_t buf[PUNDERWORKS_WIRELESS_LINKSTATUS_MAX_SIZE];
+  uint32_t len = punderworks_wireless_LinkStatus_encode(&msg, buf);
+  TEST_ASSERT_EQUAL_UINT32(121, len);
+  uint8_t tid = 0;
+  canardBroadcast(&w.a.ins, PUNDERWORKS_WIRELESS_LINKSTATUS_SIGNATURE, PUNDERWORKS_WIRELESS_LINKSTATUS_ID, &tid,
+                  CANARD_TRANSFER_PRIORITY_LOW, buf, (uint16_t)len);
+  TEST_ASSERT_EQUAL(18, queued(w.a));
+  w.deliver(w.a, 1000);
+  TEST_ASSERT_TRUE(w.got);
+  TEST_ASSERT_FALSE(w.decodeFailed);
+  const punderworks_wireless_LinkStatus &got = w.linkStatus;
+  TEST_ASSERT_EQUAL_HEX32(0xDEADBEEF, got.frames_to_air);
+  TEST_ASSERT_EQUAL_UINT16(0xFFFF, got.loop_suspect);
+  TEST_ASSERT_EQUAL_UINT8(11, got.channel);
+  TEST_ASSERT_EQUAL_UINT8(6, got.peers.len);
+  TEST_ASSERT_EQUAL_INT8(-90, got.peers.data[5].rssi_dbm);
+  TEST_ASSERT_EQUAL_UINT16(65535, got.peers.data[5].last_heard_ms);
+  TEST_ASSERT_EQUAL_UINT8(45, got.peers.data[5].node_id);
+  TEST_ASSERT_EQUAL_UINT8(2, got.peers.data[5].role);
+  TEST_ASSERT_EQUAL_HEX32(0x80000005u, got.peers.data[5].packets_duplicate);
+
+  // No peers: the 19-byte fixed part, 3 frames.
+  msg.peers.len = 0;
+  TEST_ASSERT_EQUAL_UINT32(19, punderworks_wireless_LinkStatus_encode(&msg, buf));
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_frozen_ids_and_signatures);
@@ -512,5 +576,6 @@ int main(int, char **) {
   RUN_TEST(test_text_command_request);
   RUN_TEST(test_serial_data_credit_and_configure);
   RUN_TEST(test_port_info_profiles_are_frozen);
+  RUN_TEST(test_wireless_link_status_full);
   return UNITY_END();
 }

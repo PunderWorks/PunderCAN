@@ -176,14 +176,23 @@ def load_rust_types(root=RUST_TYPES):
     return out
 
 
-def load_types(cache):
-    sys.path.insert(0, os.path.join(cache, "pydronecan"))
-    import dronecan.dsdl as dsdl  # noqa: E402  (from the generator's pinned checkout)
+def with_ids(parsed):
+    """The types that have a data type ID, as (full_name, id, kind, signature). A type without one
+    (a file named without an ID, like punderworks.wireless.Peer) is only ever nested in another, has
+    no register row, and reaches the wire only through its parent's signature, so it is skipped."""
     out = []
-    for t in dsdl.parse_namespaces([DSDL], [os.path.join(cache, "DSDL", "uavcan")]):
+    for t in parsed:
+        if t.default_dtid is None:
+            continue
         kind = MESSAGE if t.kind == t.KIND_MESSAGE else SERVICE
         out.append((t.full_name, t.default_dtid, kind, t.get_data_type_signature()))
     return out
+
+
+def load_types(cache):
+    sys.path.insert(0, os.path.join(cache, "pydronecan"))
+    import dronecan.dsdl as dsdl  # noqa: E402  (from the generator's pinned checkout)
+    return with_ids(dsdl.parse_namespaces([DSDL], [os.path.join(cache, "DSDL", "uavcan")]))
 
 
 def main():

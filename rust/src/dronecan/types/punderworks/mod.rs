@@ -3,3 +3,4 @@
 //! one against its definition and the register.
 
 pub mod power;
+pub mod wireless;
