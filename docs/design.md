@@ -1258,6 +1258,40 @@ The adapter `static_assert`s `capi::kMaxRequest` (63), `capi::kMaxReply` (179) a
 `CapiExchangeClient::kSlots` (8). The two sizes are fixed by the type anyway; changing the slot
 count breaks CapabilitiesAPI's build, so coordinate it there first.
 
+## Wireless link status (v0.7.0)
+
+WirelessCAN gateways join wired CAN segments over ESP-NOW (one gateway per segment, all in radio
+range, split horizon, no filtering; WirelessCAN's `docs/firmware.md`). Each gateway, and any
+ESP-NOW air node, reports how its link is doing so Amidala's monitor can show it.
+
+`punderworks.wireless.LinkStatus` (message 20700, in the wireless block):
+
+```
+uint32 frames_to_air      # CAN frames sent over ESP-NOW
+uint32 frames_from_air    # CAN frames received over ESP-NOW
+uint32 wire_tx_dropped    # frames from the air dropped: wire transmit queue full
+uint32 air_tx_failed      # ESP-NOW unicasts not acknowledged after the radio's retries
+uint16 loop_suspect       # wire frames matching one this node put on the wire from the air in
+                          # the last 50 ms: another gateway is on the same wire
+uint8 channel             # Wi-Fi channel
+Peer[<=6] peers           # tail array
+```
+
+`punderworks.wireless.Peer` (nested only, no ID): `node_id`, `role` (`ROLE_GATEWAY` 0,
+`ROLE_AIR_NODE` 1, `ROLE_MONITOR` 2: WirelessCAN's HELLO role byte, permanent), `rssi_dbm`,
+`last_heard_ms` (saturates at 65535: "long ago"), `packets_rx`, `packets_lost` (sequence gaps),
+`packets_duplicate`.
+
+- **Once a second, priority 24** (status). Counters are since boot and wrap.
+- **Sizes.** The fixed part is 19 B and each peer 17 B; the peers are the tail array, so at the
+  6-peer cap a message is 121 B, 18 frames (the generated `MAX_SIZE`, 122, counts the length prefix
+  a nested copy would carry). The gateway sizes its pool and TX queue for a full message and counts
+  failed queues. Amidala (128 blocks) reassembles it easily.
+- **Both languages.** The C code is generated; the Rust crate has `types::punderworks::wireless`
+  by hand, its signature (and Peer's, which folds into it) checked against the DSDL.
+- `check_ids.py` skips types without an ID, like Peer: they have no register row and reach the
+  wire only through their parent's signature.
+
 ## Rust crate (v0.6.0)
 
 DroidPowerSense started in Rust with its own DroneCAN code, and WirelessCAN is Rust too. So that
@@ -1319,6 +1353,7 @@ DPS's `dps-core` moved here as the `pundercan` crate in `rust/`.
 | Serial bridging: Data and Credit messages, Configure service, one host per port, credit only host to device | Proposed |
 | STM32 bridge: 32 KB CAN bootloader, single app slot with a stamped CRC-32, handoff record in RAM | Proposed |
 | CAPI exchange: service 243 in a new `punderworks.capi` block, one CAPI line per call by index, never resent | Proposed |
+| Wireless link status: message 20700 with up to 6 nested peers, 1 Hz, priority 24 | Decided |
 | Serial port info: service 229, the builder's label and a shared profile table, answered by `SerialBridge` | Decided |
 | Shared Rust crate `pundercan` in `rust/`, moved from DPS's `dps-core`; types by hand first, generation later; one tag for both languages (Jessica, 2026-12-21). Replaces "DPS takes only DSDL" for Rust boards | Decided |
 | The moved `dps-core` modules relicensed from GPL-2.0-only to MIT for PunderCAN (Jessica, sole author of DPS `src/core`, 2026-12-21) | Decided |

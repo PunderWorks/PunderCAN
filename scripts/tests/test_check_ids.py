@@ -184,3 +184,28 @@ class RustTest(unittest.TestCase):
     def test_the_real_crate_parses(self):
         names = [t[0] for t in c.load_rust_types()]
         self.assertIn("punderworks.power.Event", names)
+
+
+class FakeType:
+    KIND_MESSAGE = 0
+    KIND_SERVICE = 1
+
+    def __init__(self, full_name, dtid, kind, signature):
+        self.full_name = full_name
+        self.default_dtid = dtid
+        self.kind = kind
+        self._signature = signature
+
+    def get_data_type_signature(self):
+        return self._signature
+
+
+class NestedTypeTest(unittest.TestCase):
+    def test_types_without_an_id_are_skipped(self):
+        # A nested-only type (no ID in its file name) used to crash the check.
+        parsed = [
+            FakeType("punderworks.power.Event", 20600, FakeType.KIND_MESSAGE, EVENT[3]),
+            FakeType("punderworks.wireless.Peer", None, FakeType.KIND_MESSAGE, 7),
+            FakeType("punderworks.power.Command", 220, FakeType.KIND_SERVICE, COMMAND[3]),
+        ]
+        self.assertEqual(c.with_ids(parsed), [EVENT, COMMAND])

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use pundercan::dronecan::crc::Crc64We;
 use pundercan::dronecan::types::punderworks::power as punderworks;
+use pundercan::dronecan::types::punderworks::wireless;
 use pundercan::dronecan::types::{Message, Service, file, power, protocol};
 
 struct Dsdl {
@@ -375,6 +376,7 @@ fn names_ids_and_signatures_agree() {
         m::<punderworks::BoardStatus>(),
         s::<punderworks::Command>(),
         s::<punderworks::GetBatteryPreset>(),
+        m::<wireless::LinkStatus>(),
     ] {
         check(name, id, signature);
     }
@@ -396,5 +398,17 @@ fn fixtures_match_the_generator_pin() {
     assert!(
         readme.contains(pin),
         "tests/fixtures/dsdl/README.md must name the generator's DSDL pin {pin}"
+    );
+}
+
+/// A nested-only type has no ID, but its signature folds into its parent's, so it is checked too.
+#[test]
+fn nested_vendor_signatures_match_their_dsdl() {
+    let d = dsdl();
+    assert_eq!(
+        d.signature(wireless::Peer::NAME),
+        wireless::Peer::SIGNATURE,
+        "computed {:#018X}",
+        d.signature(wireless::Peer::NAME)
     );
 }

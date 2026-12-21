@@ -28,6 +28,7 @@ work lands as separate PRs:
     and the static node IDs in `punder_can/node_ids.h` *(done, v0.5.0)*
 12. Rust crate: `pundercan` in [rust/](rust), the types, wire encoding and firmware-update logic for
     Rust boards, moved from DroidPowerSense *(done, v0.6.0)*
+13. Wireless link status: `punderworks.wireless.LinkStatus`, in C and Rust
 
 ## The PunderWorks CAN bus
 
