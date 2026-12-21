@@ -417,6 +417,20 @@ Design notes on the API:
   and returns that subscription's signature. Core types (NodeStatus, GetNodeInfo) are
   subscriptions that the node registers itself. Any request without a subscription is left
   unanswered, as DroneCAN v0 expects.
+- **NodeStatus skips libcanard** (v0.8.1). libcanard keeps a receive state (one 32-byte pool
+  block) for each (type, source) whose transfer it accepts, single-frame ones included, and frees
+  it only after 2 s of silence. NodeStatus comes from every node once a second, so it held one
+  block per node on the bus for good: on a bus of 31 or more nodes that was every block a
+  `SmallNode` (32) has and most of a `BridgeNode`'s (64), and they could no longer send. A
+  NodeStatus is always one frame, so `onFrame()` decodes it from the frame itself. A frame that
+  isn't a whole NodeStatus (both tail bits, 8 bytes), or comes from node 0, is dropped. A repeat
+  just refreshes the row, so libcanard's transfer-ID checks aren't missed. Other types still go
+  through libcanard: their duplicates matter.
+- **GetNodeInfo storm at power-on (open).** Every node asks GetNodeInfo of each new node in its
+  table. When 30 or more PunderCAN nodes start together, the first nodes everyone hears each owe
+  about that many replies at once (about 7 frames each). That doesn't fit a `SmallNode`'s or
+  `BridgeNode`'s pool, so some replies are never queued and those nodes can stay unidentified
+  after 3 tries. The full-bus tests give their peers 4 KB pools for now.
 - **Flush:** after every send and every received frame, drain libcanard's queue into `CanBus`
   until it refuses a frame.
 - **Housekeeping:** `canardCleanupStaleTransfers` once a second.
@@ -1360,6 +1374,7 @@ DPS's `dps-core` moved here as the `pundercan` crate in `rust/`.
 | STM32 bridge: 32 KB CAN bootloader, single app slot with a stamped CRC-32, handoff record in RAM | Proposed |
 | CAPI exchange: service 243 in a new `punderworks.capi` block, one CAPI line per call by index, never resent | Proposed |
 | Wireless link status: message 20700 with up to 6 nested peers, 1 Hz, priority 24 | Decided |
+| NodeStatus decoded from its frame, never through libcanard, so it holds no pool (v0.8.1) | Decided |
 | Sizes the board picks (v0.8.0): StaticNode's `MaxPins`, `StaticSerialHost<MaxLinks, InfoSlots>`; `AmidalaNode` tracks a full bus (48 rows, 32 pins, 64 pending calls, 8 KB pool) in PSRAM | Decided |
 | Serial port info: service 229, the builder's label and a shared profile table, answered by `SerialBridge` | Decided |
 | Shared Rust crate `pundercan` in `rust/`, moved from DPS's `dps-core`; types by hand first, generation later; one tag for both languages (Jessica, 2026-12-21). Replaces "DPS takes only DSDL" for Rust boards | Decided |

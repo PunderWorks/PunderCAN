@@ -25,6 +25,17 @@ uint16_t frameMessageType(uint32_t id) { return (uint16_t)((id >> 8) & 0xFFFFu);
 constexpr uint8_t kTailStart = 0x80;
 constexpr uint8_t kTailEnd = 0x40;
 
+bool isNodeStatus(uint32_t id) {
+  return !frameIsService(id) && frameMessageType(id) == UAVCAN_PROTOCOL_NODESTATUS_ID;
+}
+
+// A NodeStatus is always one frame: 7 bytes and a tail byte that starts and
+// ends the transfer.
+bool isWholeNodeStatus(const CanardCANFrame &frame) {
+  return frame.data_len == UAVCAN_PROTOCOL_NODESTATUS_MAX_SIZE + 1 &&
+         (frame.data[frame.data_len - 1] & (kTailStart | kTailEnd)) == (kTailStart | kTailEnd);
+}
+
 // libcanard memcpy()s the payload even when it is empty, and memcpy from a
 // null pointer is undefined even for 0 bytes (GCC's UBSan stops on it). An
 // empty payload is passed as this instead.
@@ -109,6 +120,11 @@ void Node::onFrame(const CanardCANFrame &frame, uint32_t nowMs) {
   uint64_t usec = fClock.advance(nowMs);
   if (!(frame.id & CANARD_CAN_FRAME_EFF)) return;  // DroneCAN uses 29-bit IDs only
   if (ownFrame(frame)) return;
+  if (isNodeStatus(frame.id & CANARD_CAN_EXT_ID_MASK)) {
+    onNodeStatusFrame(frame);
+    flush();
+    return;
+  }
   if (canardHandleRxFrame(&fCanard, &frame, usec) == -CANARD_ERROR_OUT_OF_MEMORY) fStats.rxOutOfMemory++;
   flush();
 }
@@ -139,9 +155,7 @@ void Node::tick(uint32_t nowMs) {
 bool Node::ownFrame(const CanardCANFrame &frame) {
   uint32_t id = frame.id & CANARD_CAN_EXT_ID_MASK;
   if (frameSource(id) != fNodeId) return false;
-  bool status = !frameIsService(id) && frameMessageType(id) == UAVCAN_PROTOCOL_NODESTATUS_ID &&
-                frame.data_len == UAVCAN_PROTOCOL_NODESTATUS_MAX_SIZE + 1 &&
-                (frame.data[frame.data_len - 1] & (kTailStart | kTailEnd)) == (kTailStart | kTailEnd);
+  bool status = isNodeStatus(id) && isWholeNodeStatus(frame);
   if (status && fState != State::kIdConflict) {
     uint32_t uptime = (uint32_t)frame.data[0] | (uint32_t)frame.data[1] << 8 | (uint32_t)frame.data[2] << 16 |
                       (uint32_t)frame.data[3] << 24;
@@ -240,10 +254,6 @@ bool Node::shouldAccept(const CanardInstance *ins, uint64_t *signature, uint16_t
 
 bool Node::accept(uint64_t *signature, uint16_t dataTypeId, CanardTransferType type, uint8_t source) const {
   if (type == CanardTransferTypeResponse) return fClient.expects(source, dataTypeId, signature);
-  if (type == CanardTransferTypeBroadcast && dataTypeId == UAVCAN_PROTOCOL_NODESTATUS_ID) {
-    *signature = UAVCAN_PROTOCOL_NODESTATUS_SIGNATURE;
-    return true;
-  }
   if (type == CanardTransferTypeRequest && dataTypeId == UAVCAN_PROTOCOL_GETNODEINFO_ID) {
     *signature = UAVCAN_PROTOCOL_GETNODEINFO_SIGNATURE;
     return true;
@@ -261,10 +271,6 @@ void Node::onTransfer(CanardInstance *ins, CanardRxTransfer *t) {
 
 void Node::handle(const CanardRxTransfer &t) {
   fStats.rxTransfers++;
-  if (t.transfer_type == CanardTransferTypeBroadcast && t.data_type_id == UAVCAN_PROTOCOL_NODESTATUS_ID) {
-    onNodeStatus(t);
-    return;
-  }
   if (detail::NodeSlot *s = slot(t.source_node_id)) seen(*s);
   if (t.transfer_type == CanardTransferTypeResponse) {
     fClient.onResponse(t);
@@ -409,13 +415,34 @@ detail::NodeSlot *Node::addSlot(uint8_t id) {
   return pick;
 }
 
-void Node::onNodeStatus(const CanardRxTransfer &t) {
+// NodeStatus never reaches libcanard. libcanard keeps a receive state for
+// every (type, source) whose transfer it accepts and frees it only after 2 s
+// of silence, so NodeStatus (1 Hz from every node) would hold one pool block
+// per node on the bus for good: on a full bus, more than a SmallNode or
+// BridgeNode has. A NodeStatus is one frame, and a repeat of one only
+// refreshes the same row, so libcanard's transfer-ID checks aren't needed. A
+// frame that isn't a whole NodeStatus, or comes from an anonymous node, is
+// dropped.
+void Node::onNodeStatusFrame(const CanardCANFrame &frame) {
+  uint8_t source = frameSource(frame.id & CANARD_CAN_EXT_ID_MASK);
+  if (source == 0 || !isWholeNodeStatus(frame)) return;
+  CanardRxTransfer t = {};
+  t.payload_head = frame.data;
+  t.payload_len = UAVCAN_PROTOCOL_NODESTATUS_MAX_SIZE;
+  t.data_type_id = UAVCAN_PROTOCOL_NODESTATUS_ID;
+  t.transfer_type = CanardTransferTypeBroadcast;
+  t.source_node_id = source;
   uavcan_protocol_NodeStatus msg;
   if (uavcan_protocol_NodeStatus_decode(&t, &msg)) return;
-  detail::NodeSlot *s = slot(t.source_node_id);
+  fStats.rxTransfers++;
+  onNodeStatus(source, msg);
+}
+
+void Node::onNodeStatus(uint8_t source, const uavcan_protocol_NodeStatus &msg) {
+  detail::NodeSlot *s = slot(source);
   bool appeared = false, restarted = false, back = false;
   if (!s) {
-    s = addSlot(t.source_node_id);
+    s = addSlot(source);
     if (!s) {
       fStats.tableFull++;
       return;
