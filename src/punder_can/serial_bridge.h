@@ -132,7 +132,7 @@ public:
     uint32_t poolWaits = 0;     // Data held back to keep serial::kPoolReserve free
     uint32_t replyFailed = 0;   // Configure and GetPortInfo answers the node refused
     uint32_t hostsLost = 0;     // hosts forgotten when they went offline or restarted
-    uint32_t pinFailed = 0;     // a host couldn't be pinned (Node::kMaxPins taken)
+    uint32_t pinFailed = 0;     // a host couldn't be pinned (Node::maxPins() taken)
   };
 
   // Registers Data, Configure, GetPortInfo and a node listener. Call once at

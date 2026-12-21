@@ -70,7 +70,7 @@ public:
   const Stats &stats() const { return fStats; }
 
 private:
-  friend class SerialHost;
+  friend class SerialHostBase;
 
   void newSession();
   void lostBridge();
@@ -97,13 +97,11 @@ private:
   Stats fStats;
 };
 
-class SerialHost {
+// Routes Data and Credit to its links and answers for them. All the logic is
+// here; the tables are the caller's. Use StaticSerialHost<Links, InfoSlots>
+// (or SerialHost, with 4 of each), which holds them.
+class SerialHostBase {
 public:
-  static constexpr uint8_t kMaxLinks = 4;
-  // requestPortInfo() calls that may wait for an answer at once. The node's
-  // Client must also have a free slot for each.
-  static constexpr uint8_t kInfoSlots = 4;
-
   // Runs exactly once per sent request. `info` is the answer, valid only
   // during the call; null unless status is kOk and the answer decoded (one
   // that didn't is counted in stats().malformed).
@@ -112,8 +110,16 @@ public:
   struct Stats {
     uint32_t sendFailed = 0;    // broadcasts the node refused (retried)
     uint32_t poolWaits = 0;     // Data held back to keep serial::kPoolReserve free
-    uint32_t pinFailed = 0;     // a bridge couldn't be pinned (Node::kMaxPins taken)
+    uint32_t pinFailed = 0;     // a bridge couldn't be pinned (Node::maxPins() taken)
     uint32_t malformed = 0;     // GetPortInfo answers that didn't decode
+  };
+
+  // One requestPortInfo() call waiting for its answer. Storage only.
+  struct InfoSlot {
+    SerialHostBase *owner = nullptr;
+    PortInfoCallback cb = nullptr;
+    void *ctx = nullptr;
+    bool used = false;
   };
 
   // Registers Data, Credit and a node listener. Call once at boot, before
@@ -121,8 +127,15 @@ public:
   bool attach(Node &node);
   // Adds a link (after attach) and pins its bridge in the node table
   // (Node::pin), so the host always notices the bridge going offline. False
-  // when full or its bridge and port are taken.
+  // when full or its bridge and port are taken. A bridge that can't be
+  // pinned (the node's pins are all taken) is still added, and counted in
+  // stats().pinFailed.
   bool add(SerialLink &link);
+  // Drops a link (it can be added again later). A Configure still waiting is
+  // cancelled: its callback runs with kCancelled. The bridge is unpinned
+  // unless another link here goes to it. Pins aren't counted, so a pin on
+  // that node taken by other code goes too. False if the link isn't here.
+  bool remove(SerialLink &link);
   // Sends queued bytes within each link's credit. Call every loop.
   void tick(uint32_t nowMs);
 
@@ -133,7 +146,20 @@ public:
   // refused.
   CallHandle requestPortInfo(uint8_t bridge, uint8_t port, PortInfoCallback cb, void *ctx);
 
+  uint8_t links() const { return fCount; }
+  uint8_t maxLinks() const { return fMaxLinks; }
+  uint8_t infoSlots() const { return fMaxInfo; }
   const Stats &stats() const { return fStats; }
+
+protected:
+  struct Storage {
+    SerialLink **links;         // maxLinks pointers, null
+    uint8_t maxLinks;
+    InfoSlot *info;             // maxInfo slots
+    uint8_t maxInfo;
+  };
+  explicit SerialHostBase(const Storage &s)
+      : fLinks(s.links), fMaxLinks(s.maxLinks), fInfoSlots(s.info), fMaxInfo(s.maxInfo) {}
 
 private:
   static void onData(void *ctx, Node &node, const CanardRxTransfer &t);
@@ -141,21 +167,59 @@ private:
   static void onNode(void *ctx, Node &node, const NodeInfo &info, NodeEvent ev);
   static void onPortInfo(void *ctx, Node &node, CallStatus status, const CanardRxTransfer *t);
   SerialLink *find(uint8_t bridge, uint8_t port) const;
+  bool linksTo(uint8_t bridge) const;
   void send(SerialLink &link);
 
-  struct InfoSlot {
-    SerialHost *owner = nullptr;
-    PortInfoCallback cb = nullptr;
-    void *ctx = nullptr;
-    bool used = false;
-  };
-
   Node *fNode = nullptr;
-  SerialLink *fLinks[kMaxLinks] = {};
-  InfoSlot fInfoSlots[kInfoSlots];
+  SerialLink **fLinks;
+  uint8_t fMaxLinks;
+  InfoSlot *fInfoSlots;
+  uint8_t fMaxInfo;
   uint8_t fCount = 0;
   uint8_t fDataTid = 0;
   Stats fStats;
 };
+
+namespace detail {
+// The tables, in a base listed before SerialHostBase so they are built
+// before its constructor takes their addresses.
+template <uint8_t MaxLinks, uint8_t InfoSlots>
+struct StaticSerialHostArrays {
+  SerialLink *linkTable[MaxLinks] = {};
+  SerialHostBase::InfoSlot infoTable[InfoSlots];
+};
+}  // namespace detail
+
+// A SerialHost with room for MaxLinks links (one per bridged port it hosts)
+// and InfoSlots requestPortInfo() calls in flight, all inside the object.
+// Each link pins its bridge, so give the node at least as many pins
+// (StaticNode's MaxPins) as bridges.
+template <uint8_t MaxLinks, uint8_t InfoSlots = 4>
+class StaticSerialHost : private detail::StaticSerialHostArrays<MaxLinks, InfoSlots>, public SerialHostBase {
+  static_assert(MaxLinks > 0 && InfoSlots > 0, "need at least one of each");
+  typedef detail::StaticSerialHostArrays<MaxLinks, InfoSlots> Arrays;
+
+public:
+  static constexpr uint8_t kMaxLinks = MaxLinks;
+  // The node's Client must also have a free slot for each.
+  static constexpr uint8_t kInfoSlots = InfoSlots;
+
+  StaticSerialHost() : Arrays(), SerialHostBase(storage(*this)) {}
+
+private:
+  static Storage storage(Arrays &a) {
+    Storage s;
+    s.links = a.linkTable;
+    s.maxLinks = MaxLinks;
+    s.info = a.infoTable;
+    s.maxInfo = InfoSlots;
+    return s;
+  }
+};
+
+// Four links and four info slots: a small board, or one bridge's worth.
+typedef StaticSerialHost<4, 4> SerialHost;
+// Amidala: one link per port of every bridge in the 70-99 block.
+typedef StaticSerialHost<32, 8> AmidalaSerialHost;
 
 }  // namespace punder_can

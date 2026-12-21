@@ -42,6 +42,8 @@ Node::Node(const Storage &s)
       fMaxSubs(s.maxSubs),
       fListeners(s.listeners),
       fMaxListeners(s.maxListeners),
+      fPins(s.pins),
+      fMaxPins(s.maxPins),
       fCanard(),
       fClient(*this, s.client) {}
 
@@ -350,9 +352,9 @@ const NodeInfo *Node::findByName(const char *name, uint8_t after) const {
 bool Node::pin(uint8_t id) {
   if (id == 0 || id > CANARD_MAX_NODE_ID) return false;
   if (pinned(id)) return true;
-  for (uint8_t &p : fPins) {
-    if (p == 0) {
-      p = id;
+  for (uint8_t i = 0; i < fMaxPins; i++) {
+    if (fPins[i] == 0) {
+      fPins[i] = id;
       return true;
     }
   }
@@ -360,15 +362,15 @@ bool Node::pin(uint8_t id) {
 }
 
 void Node::unpin(uint8_t id) {
-  for (uint8_t &p : fPins) {
-    if (p == id) p = 0;
+  for (uint8_t i = 0; i < fMaxPins; i++) {
+    if (fPins[i] == id) fPins[i] = 0;
   }
 }
 
 bool Node::pinned(uint8_t id) const {
   if (id == 0) return false;
-  for (uint8_t p : fPins) {
-    if (p == id) return true;
+  for (uint8_t i = 0; i < fMaxPins; i++) {
+    if (fPins[i] == id) return true;
   }
   return false;
 }

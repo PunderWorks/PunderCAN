@@ -104,9 +104,9 @@ void SerialLink::onCredit(uint8_t nextSeq, uint16_t window) {
   fStats.credits++;
 }
 
-// ---- SerialHost
+// ---- SerialHostBase
 
-bool SerialHost::attach(Node &node) {
+bool SerialHostBase::attach(Node &node) {
   fNode = &node;
   Subscription data;
   data.type = CanardTransferTypeBroadcast;
@@ -124,51 +124,72 @@ bool SerialHost::attach(Node &node) {
   return node.subscribe(data) && node.subscribe(credit) && node.listen(l);
 }
 
-bool SerialHost::add(SerialLink &link) {
-  if (!fNode || fCount >= kMaxLinks || find(link.bridge(), link.port())) return false;
+bool SerialHostBase::add(SerialLink &link) {
+  if (!fNode || fCount >= fMaxLinks || find(link.bridge(), link.port())) return false;
   link.fNode = fNode;
   fLinks[fCount++] = &link;
   if (!fNode->pin(link.bridge())) fStats.pinFailed++;
   return true;
 }
 
-SerialLink *SerialHost::find(uint8_t bridge, uint8_t port) const {
+bool SerialHostBase::remove(SerialLink &link) {
+  for (uint8_t i = 0; i < fCount; i++) {
+    if (fLinks[i] != &link) continue;
+    if (link.fConfiguring) fNode->client().cancel(link.fConfiguring);  // runs its callback
+    for (uint8_t j = i; j + 1 < fCount; j++) fLinks[j] = fLinks[j + 1];
+    fLinks[--fCount] = nullptr;
+    if (!linksTo(link.bridge())) fNode->unpin(link.bridge());
+    link.lostBridge();
+    link.fNode = nullptr;
+    return true;
+  }
+  return false;
+}
+
+bool SerialHostBase::linksTo(uint8_t bridge) const {
+  for (uint8_t i = 0; i < fCount; i++) {
+    if (fLinks[i]->bridge() == bridge) return true;
+  }
+  return false;
+}
+
+SerialLink *SerialHostBase::find(uint8_t bridge, uint8_t port) const {
   for (uint8_t i = 0; i < fCount; i++) {
     if (fLinks[i]->bridge() == bridge && fLinks[i]->port() == port) return fLinks[i];
   }
   return nullptr;
 }
 
-void SerialHost::onData(void *ctx, Node &node, const CanardRxTransfer &t) {
-  SerialHost &h = *static_cast<SerialHost *>(ctx);
+void SerialHostBase::onData(void *ctx, Node &node, const CanardRxTransfer &t) {
+  SerialHostBase &h = *static_cast<SerialHostBase *>(ctx);
   punderworks_serial_Data msg;
   if (punderworks_serial_Data_decode(&t, &msg) || msg.peer != node.nodeId()) return;
   SerialLink *l = h.find(t.source_node_id, msg.port);
   if (l) l->onData(msg.data.data, msg.data.len, msg.seq);
 }
 
-void SerialHost::onCredit(void *ctx, Node &node, const CanardRxTransfer &t) {
-  SerialHost &h = *static_cast<SerialHost *>(ctx);
+void SerialHostBase::onCredit(void *ctx, Node &node, const CanardRxTransfer &t) {
+  SerialHostBase &h = *static_cast<SerialHostBase *>(ctx);
   punderworks_serial_Credit msg;
   if (punderworks_serial_Credit_decode(&t, &msg) || msg.peer != node.nodeId()) return;
   SerialLink *l = h.find(t.source_node_id, msg.port);
   if (l) l->onCredit(msg.next_seq, msg.window);
 }
 
-void SerialHost::onNode(void *ctx, Node &, const NodeInfo &info, NodeEvent ev) {
+void SerialHostBase::onNode(void *ctx, Node &, const NodeInfo &info, NodeEvent ev) {
   if (ev != NodeEvent::kOffline && ev != NodeEvent::kRestarted) return;
-  SerialHost &h = *static_cast<SerialHost *>(ctx);
+  SerialHostBase &h = *static_cast<SerialHostBase *>(ctx);
   for (uint8_t i = 0; i < h.fCount; i++) {
     if (h.fLinks[i]->bridge() == info.id) h.fLinks[i]->lostBridge();
   }
 }
 
-CallHandle SerialHost::requestPortInfo(uint8_t bridge, uint8_t port, PortInfoCallback cb, void *ctx) {
+CallHandle SerialHostBase::requestPortInfo(uint8_t bridge, uint8_t port, PortInfoCallback cb, void *ctx) {
   if (!fNode) return 0;
   InfoSlot *slot = nullptr;
-  for (InfoSlot &s : fInfoSlots) {
-    if (!s.used) {
-      slot = &s;
+  for (uint8_t i = 0; i < fMaxInfo; i++) {
+    if (!fInfoSlots[i].used) {
+      slot = &fInfoSlots[i];
       break;
     }
   }
@@ -193,7 +214,7 @@ CallHandle SerialHost::requestPortInfo(uint8_t bridge, uint8_t port, PortInfoCal
   return h;
 }
 
-void SerialHost::onPortInfo(void *ctx, Node &, CallStatus status, const CanardRxTransfer *t) {
+void SerialHostBase::onPortInfo(void *ctx, Node &, CallStatus status, const CanardRxTransfer *t) {
   InfoSlot &slot = *static_cast<InfoSlot *>(ctx);
   PortInfoCallback cb = slot.cb;
   void *cbCtx = slot.ctx;
@@ -218,7 +239,7 @@ void SerialHost::onPortInfo(void *ctx, Node &, CallStatus status, const CanardRx
   if (cb) cb(cbCtx, status, ok ? &info : nullptr);
 }
 
-void SerialHost::send(SerialLink &l) {
+void SerialHostBase::send(SerialLink &l) {
   for (;;) {
     uint16_t n = l.allowance();
     if (n > l.fTx.size()) n = l.fTx.size();
@@ -247,7 +268,7 @@ void SerialHost::send(SerialLink &l) {
   }
 }
 
-void SerialHost::tick(uint32_t) {
+void SerialHostBase::tick(uint32_t) {
   for (uint8_t i = 0; i < fCount; i++) send(*fLinks[i]);
 }
 

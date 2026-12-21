@@ -14,6 +14,7 @@
 
 #include "punder_can/serial_bridge.h"
 #include "punder_can/serial_link.h"
+#include "punder_can/node_ids.h"
 #include "punder_can/static_node.h"
 #include "sim_bus.h"
 
@@ -855,6 +856,159 @@ static void test_bridge_tracks_its_host_on_a_crowded_bus() {
   TEST_ASSERT_EQUAL_UINT32(1, r.bridge.stats().hostsLost);
 }
 
+// ---- Sized hosts and remove()
+
+static void test_host_tables_are_sized_by_the_board() {
+  Small n;
+  StaticSerialHost<6, 2> h;
+  TEST_ASSERT_EQUAL_UINT8(6, h.maxLinks());
+  TEST_ASSERT_EQUAL_UINT8(2, h.infoSlots());
+  TEST_ASSERT_EQUAL_UINT8(6, (StaticSerialHost<6, 2>::kMaxLinks));
+  TEST_ASSERT_TRUE(h.attach(n));
+  uint8_t buf[4];
+  SerialLink l0(70, 0, buf, 4), l1(71, 0, buf, 4), l2(72, 0, buf, 4), l3(73, 0, buf, 4), l4(74, 0, buf, 4),
+      l5(75, 0, buf, 4), l6(76, 0, buf, 4);
+  SerialLink *all[] = {&l0, &l1, &l2, &l3, &l4, &l5};
+  for (SerialLink *l : all) TEST_ASSERT_TRUE(h.add(*l));
+  TEST_ASSERT_EQUAL_UINT8(6, h.links());
+  TEST_ASSERT_FALSE(h.add(l6));
+  // The Small node holds the default 4 pins: two bridges went unpinned.
+  TEST_ASSERT_EQUAL_UINT32(2, h.stats().pinFailed);
+
+  TEST_ASSERT_EQUAL_UINT8(4, SerialHost::kMaxLinks);
+  TEST_ASSERT_EQUAL_UINT8(32, AmidalaSerialHost::kMaxLinks);
+  TEST_ASSERT_EQUAL_UINT8(8, AmidalaSerialHost::kInfoSlots);
+}
+
+static void test_info_slots_follow_the_size() {
+  Rig r;
+  StaticSerialHost<1, 2> h;
+  TEST_ASSERT_TRUE(h.attach(r.other));
+  TEST_ASSERT_TRUE(h.requestPortInfo(kBridge, 0, nullptr, nullptr) != 0);
+  TEST_ASSERT_TRUE(h.requestPortInfo(kBridge, 0, nullptr, nullptr) != 0);
+  TEST_ASSERT_EQUAL_UINT16(0, h.requestPortInfo(kBridge, 0, nullptr, nullptr));
+}
+
+static void test_remove_drops_a_link_and_its_pin() {
+  Rig r;
+  r.configure();
+  TEST_ASSERT_TRUE(r.amidala.pinned(kBridge));
+  TEST_ASSERT_EQUAL_UINT8(1, r.host.links());
+
+  // A second link to the same bridge keeps the pin while it stays.
+  uint8_t buf[8];
+  SerialLink port1(kBridge, 1, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(r.host.add(port1));
+  TEST_ASSERT_TRUE(r.host.remove(port1));
+  TEST_ASSERT_TRUE(r.amidala.pinned(kBridge));
+  TEST_ASSERT_FALSE(r.host.remove(port1));  // not there any more
+
+  // A Configure still waiting is cancelled.
+  Configured c;
+  TEST_ASSERT_TRUE(r.link.configure(9600, 0, Configured::on, &c) != 0);
+  TEST_ASSERT_TRUE(r.host.remove(r.link));
+  TEST_ASSERT_EQUAL(1, c.calls);
+  TEST_ASSERT_EQUAL(CallStatus::kCancelled, c.status);
+  TEST_ASSERT_FALSE(r.link.configured());
+  TEST_ASSERT_FALSE(r.amidala.pinned(kBridge));
+  TEST_ASSERT_EQUAL_UINT8(0, r.host.links());
+  TEST_ASSERT_EQUAL_UINT16(0, r.link.configure(9600, 0, nullptr, nullptr));  // no host now
+
+  // Its bridge's bytes now go nowhere; adding it back works.
+  r.run(1500);
+  TEST_ASSERT_TRUE(r.host.add(r.link));
+  TEST_ASSERT_TRUE(r.amidala.pinned(kBridge));
+  r.configure();
+  TEST_ASSERT_TRUE(r.link.configured());
+  TEST_ASSERT_FALSE(r.host.remove(port1));
+}
+
+// Amidala hosts a port on every bridge in the 70-99 block at once and
+// reaches all of them: each bridge's device gets the bytes meant for it, and
+// Amidala gets each device's reply.
+//
+// The bridges are BridgeNodes with a 4 KB pool. libcanard keeps a receive
+// state for each node whose NodeStatus it hears and frees it only after 2 s of
+// silence, so on a bus of 31 nodes each bridge holds 30 pool blocks for good,
+// and a 2 KB BridgeNode (64 blocks) has too few left to send.
+static void test_amidala_hosts_every_bridge() {
+  typedef StaticNode<4096, 8, 12, 4, 4, 8, 8> RoomyBridge;
+  struct Bridge {
+    RoomyBridge node;
+    FakeUart uart;
+    uint8_t rx[128];
+    uint8_t tx[128];
+    SerialBridgePort port{0, rx, sizeof(rx), tx, sizeof(tx), uart};
+    SerialBridge bridge;
+  };
+  struct Link {
+    uint8_t buf[64];
+    SerialLink link;
+    Received got;
+    explicit Link(uint8_t bridge) : link(bridge, 0, buf, sizeof(buf)) {}
+  };
+  constexpr int kBridges = node_ids::kBridgeMax - node_ids::kBridgeMin + 1;
+  TEST_ASSERT_EQUAL(30, kBridges);
+
+  SimBus bus;
+  AmidalaNode *amidala = new AmidalaNode;
+  AmidalaSerialHost *host = new AmidalaSerialHost;
+  TEST_ASSERT_TRUE(host->attach(*amidala));
+  std::vector<Bridge *> bridges;
+  std::vector<Link *> links;
+  for (int i = 0; i < kBridges; i++) {
+    uint8_t id = (uint8_t)(node_ids::kBridgeMin + i);
+    Bridge *b = new Bridge;
+    TEST_ASSERT_TRUE(b->bridge.attach(b->node));
+    TEST_ASSERT_TRUE(b->bridge.add(b->port));
+    b->node.start(id, bus.attach(b->node), kT0);
+    bridges.push_back(b);
+    Link *l = new Link(id);
+    TEST_ASSERT_TRUE(host->add(l->link));
+    l->link.setReceiver(Received::on, &l->got);
+    links.push_back(l);
+  }
+  TEST_ASSERT_EQUAL_UINT32(0, host->stats().pinFailed);
+  amidala->start(node_ids::kAmidala, bus.attach(*amidala), kT0);
+  uint32_t now = kOnlineAt + 100;
+  auto run = [&](uint32_t ms) {
+    for (uint32_t i = 0; i < ms; i++) {
+      now++;
+      host->tick(now);
+      for (Bridge *b : bridges) b->bridge.tick(now);
+      bus.step(now);
+    }
+  };
+  bus.run(kT0, now);
+  for (Link *l : links) TEST_ASSERT_TRUE(l->link.configure(115200, 0, nullptr, nullptr) != 0);
+  run(500);
+  for (int i = 0; i < kBridges; i++) {
+    TEST_ASSERT_TRUE_MESSAGE(links[i]->link.configured(), "a bridge didn't take Configure");
+    TEST_ASSERT_EQUAL_UINT8(node_ids::kAmidala, bridges[i]->port.host());
+    TEST_ASSERT_TRUE(amidala->pinned((uint8_t)(node_ids::kBridgeMin + i)));
+    std::string text = "@sequence " + std::to_string(i) + "\r";
+    TEST_ASSERT_EQUAL_UINT16(text.size(), links[i]->link.write((const uint8_t *)text.data(), (uint16_t)text.size()));
+  }
+  run(500);
+  for (int i = 0; i < kBridges; i++) {
+    uint8_t out[64];
+    uint16_t n = bridges[i]->port.nextUartTx(out, sizeof(out));
+    std::string want = "@sequence " + std::to_string(i) + "\r";
+    TEST_ASSERT_EQUAL_STRING(want.c_str(), std::string((const char *)out, n).c_str());
+    std::string reply = "ok " + std::to_string(i);
+    bridges[i]->port.onUartRx((const uint8_t *)reply.data(), (uint16_t)reply.size(), now);
+  }
+  run(100);
+  for (int i = 0; i < kBridges; i++) {
+    TEST_ASSERT_EQUAL_STRING(("ok " + std::to_string(i)).c_str(), links[i]->got.bytes.c_str());
+  }
+  TEST_ASSERT_EQUAL_UINT32(0, amidala->stats().rxOutOfMemory);
+  for (Link *l : links) delete l;
+  for (Bridge *b : bridges) delete b;
+  delete host;
+  delete amidala;
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_ring_wraps_and_fills);
@@ -882,6 +1036,10 @@ int main(int, char **) {
   RUN_TEST(test_host_notices_a_lost_bridge);
   RUN_TEST(test_refused_sends_are_retried);
   RUN_TEST(test_tables_have_limits);
+  RUN_TEST(test_host_tables_are_sized_by_the_board);
+  RUN_TEST(test_info_slots_follow_the_size);
+  RUN_TEST(test_remove_drops_a_link_and_its_pin);
+  RUN_TEST(test_amidala_hosts_every_bridge);
   RUN_TEST(test_host_pins_follow_the_host);
   RUN_TEST(test_bridge_tracks_its_host_on_a_crowded_bus);
   RUN_TEST(test_bridge_keeps_room_to_receive_when_the_bus_is_busy);

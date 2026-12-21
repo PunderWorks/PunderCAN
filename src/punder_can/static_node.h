@@ -15,7 +15,7 @@ namespace detail {
 // The arrays, in a base class listed before Node so they are fully built
 // before Node's constructor takes their addresses.
 template <size_t PoolBytes, uint8_t MaxNodes, uint8_t MaxSubs, uint8_t MaxListeners, uint8_t MaxPending,
-          uint8_t MaxTransferIds, uint16_t MaxRetryPayload>
+          uint8_t MaxTransferIds, uint16_t MaxRetryPayload, uint8_t MaxPins>
 struct StaticNodeArrays {
   alignas(8) uint8_t pool[PoolBytes];
   NodeSlot slots[MaxNodes];
@@ -24,6 +24,7 @@ struct StaticNodeArrays {
   Client::Pending pending[MaxPending];
   uint8_t retry[(size_t)MaxPending * (MaxRetryPayload ? MaxRetryPayload : 1)];
   TransferIds::Entry tids[MaxTransferIds];
+  uint8_t pins[MaxPins ? MaxPins : 1];
 };
 }  // namespace detail
 
@@ -35,16 +36,18 @@ struct StaticNodeArrays {
 // MaxPending:      calls in flight at once, including discovery.
 // MaxTransferIds:  (dest, service) pairs whose transfer ID is remembered.
 // MaxRetryPayload: largest payload a call with tries > 1 can keep to resend.
+// MaxPins:         nodes pinned in the table at once (Node::pin), e.g. one
+//                  per bridge a SerialHost links to.
 template <size_t PoolBytes, uint8_t MaxNodes, uint8_t MaxSubs, uint8_t MaxListeners, uint8_t MaxPending,
-          uint8_t MaxTransferIds, uint16_t MaxRetryPayload>
+          uint8_t MaxTransferIds, uint16_t MaxRetryPayload, uint8_t MaxPins = Node::kDefaultPins>
 class StaticNode
     : private detail::StaticNodeArrays<PoolBytes, MaxNodes, MaxSubs, MaxListeners, MaxPending, MaxTransferIds,
-                                       MaxRetryPayload>,
+                                       MaxRetryPayload, MaxPins>,
       public Node {
   static_assert(PoolBytes >= 256, "libcanard needs a few blocks");
   static_assert(MaxNodes > 0 && MaxPending > 0 && MaxTransferIds > 0, "need at least one of each");
   typedef detail::StaticNodeArrays<PoolBytes, MaxNodes, MaxSubs, MaxListeners, MaxPending, MaxTransferIds,
-                                   MaxRetryPayload>
+                                   MaxRetryPayload, MaxPins>
       Arrays;
 
 public:
@@ -61,6 +64,8 @@ private:
     s.maxSubs = MaxSubs;
     s.listeners = a.listeners;
     s.maxListeners = MaxListeners;
+    s.pins = a.pins;
+    s.maxPins = MaxPins;
     s.client.pending = a.pending;
     s.client.maxPending = MaxPending;
     s.client.retryBuf = a.retry;
@@ -71,8 +76,12 @@ private:
   }
 };
 
-// Amidala: many boards, DPS catalog and parameter reads in flight.
-typedef StaticNode<4096, 16, 24, 4, 16, 32, 16> AmidalaNode;
+// Amidala: every node on a full bus (DPS and its circuits, the body, the dome,
+// WirelessCAN gateways and up to 30 bridges), each bridge pinned for its
+// SerialHost link, discovery of all of them at once on top of DPS catalog,
+// parameter and GetPortInfo reads and a Configure to every bridge in flight
+// together, and a pool for the replies that brings.
+typedef StaticNode<8192, 48, 24, 4, 64, 64, 16, 32> AmidalaNode;
 // Small boards (the body controller, the dome): every node on the bus fits
 // the table, with room for a few more.
 typedef StaticNode<1024, 8, 8, 2, 2, 4, 8> SmallNode;

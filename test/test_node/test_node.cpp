@@ -409,7 +409,8 @@ static void test_pins() {
   TEST_ASSERT_FALSE(a.pin(0));
   TEST_ASSERT_FALSE(a.pin(128));
   TEST_ASSERT_FALSE(a.pinned(0));
-  for (uint8_t id = 30; id < 30 + Node::kMaxPins; id++) TEST_ASSERT_TRUE(a.pin(id));
+  TEST_ASSERT_EQUAL_UINT8(Node::kDefaultPins, a.maxPins());
+  for (uint8_t id = 30; id < 30 + a.maxPins(); id++) TEST_ASSERT_TRUE(a.pin(id));
   TEST_ASSERT_TRUE(a.pin(30));  // already pinned
   TEST_ASSERT_FALSE(a.pin(99));
   TEST_ASSERT_TRUE(a.pinned(31));
@@ -421,6 +422,64 @@ static void test_pins() {
   a.start(10, bus.attach(a), kT0);
   a.stop();
   TEST_ASSERT_TRUE(a.pinned(99));
+}
+
+// A board chooses how many pins it holds (StaticNode's MaxPins).
+static void test_pins_are_sized_by_the_board() {
+  StaticNode<1024, 4, 2, 2, 2, 4, 4, 12> many;
+  TEST_ASSERT_EQUAL_UINT8(12, many.maxPins());
+  for (uint8_t id = 70; id < 82; id++) TEST_ASSERT_TRUE(many.pin(id));
+  TEST_ASSERT_FALSE(many.pin(82));
+  for (uint8_t id = 70; id < 82; id++) TEST_ASSERT_TRUE(many.pinned(id));
+  many.unpin(75);
+  TEST_ASSERT_TRUE(many.pin(82));
+  TEST_ASSERT_FALSE(many.pinned(75));
+
+  AmidalaNode *amidala = new AmidalaNode;  // large: not on the stack
+  TEST_ASSERT_EQUAL_UINT8(32, amidala->maxPins());
+  for (uint8_t id = 68; id < 100; id++) TEST_ASSERT_TRUE(amidala->pin(id));
+  TEST_ASSERT_FALSE(amidala->pin(100));
+  delete amidala;
+}
+
+// Amidala on a full bus: DPS and its circuits, the body, the dome, ten
+// WirelessCAN gateways and all thirty bridges (every bridge pinned) are in
+// its table at once, and every one is identified. The other nodes get 4 KB
+// pools: every node keeps a libcanard receive state (one pool block) per
+// node whose NodeStatus it hears, so 45 peers would fill a SmallNode's 32.
+static void test_amidala_tracks_a_full_bus() {
+  typedef StaticNode<4096, 8, 8, 2, 2, 4, 8> Peer;
+  SimBus bus;
+  AmidalaNode *amidala = new AmidalaNode;
+  std::vector<uint8_t> ids = {node_ids::kDpsBase, node_ids::kDpsBase + 1, node_ids::kDpsBase + 2, 20, 21};
+  for (uint8_t id = node_ids::kWirelessMin; id <= node_ids::kWirelessMax; id++) ids.push_back(id);
+  for (uint8_t id = node_ids::kBridgeMin; id <= node_ids::kBridgeMax; id++) {
+    ids.push_back(id);
+    TEST_ASSERT_TRUE(amidala->pin(id));
+  }
+  TEST_ASSERT_EQUAL(45, ids.size());
+  std::vector<Peer *> others;
+  for (uint8_t id : ids) {
+    Peer *n = new Peer;
+    Identity ident;
+    ident.name = "com.punderworks.test";
+    n->setIdentity(ident);
+    n->start(id, bus.attach(*n), kT0);
+    others.push_back(n);
+  }
+  amidala->start(node_ids::kAmidala, bus.attach(*amidala), kT0);
+  bus.run(kT0, kT0 + 10000);
+  for (uint8_t id : ids) {
+    const NodeInfo *info = amidala->find(id);
+    TEST_ASSERT_NOT_NULL_MESSAGE(info, "a node is missing from the table");
+    TEST_ASSERT_TRUE(info->online);
+    TEST_ASSERT_EQUAL(NodeInfo::Info::kKnown, info->info);
+  }
+  TEST_ASSERT_EQUAL_UINT32(0, amidala->stats().evicted);
+  TEST_ASSERT_EQUAL_UINT32(0, amidala->stats().rxOutOfMemory);
+  TEST_ASSERT_EQUAL_UINT32(0, amidala->stats().txQueueFull);
+  for (Peer *n : others) delete n;
+  delete amidala;
 }
 
 // A pinned node joining a table full of online nodes takes the row of the
@@ -1059,6 +1118,8 @@ static void test_static_node_ids() {
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_static_node_ids);
+  RUN_TEST(test_pins_are_sized_by_the_board);
+  RUN_TEST(test_amidala_tracks_a_full_bus);
   RUN_TEST(test_start_rejects_bad_ids_and_null_bus);
   RUN_TEST(test_off_node_ignores_everything);
   RUN_TEST(test_placement_new_into_caller_memory);

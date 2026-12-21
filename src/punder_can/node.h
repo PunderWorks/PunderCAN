@@ -39,7 +39,8 @@ public:
   static constexpr uint32_t kOfflineMs = 3000;
   static constexpr uint8_t kInfoTries = 3;
   static constexpr uint32_t kInfoTimeoutMs = 1000;
-  static constexpr uint8_t kMaxPins = 4;
+  // Pins a node holds unless its StaticNode asks for more (MaxPins).
+  static constexpr uint8_t kDefaultPins = 4;
 
   struct Stats {
     uint32_t txQueueFull = 0;   // transfers libcanard couldn't queue (pool full)
@@ -97,10 +98,11 @@ public:
   // when the table is full, a pinned node takes the row of the unpinned
   // node heard from least recently, whose listeners get kOffline; and an
   // unpinned newcomer never takes a pinned node's row. Pins outlive stop().
-  // False for a bad ID or when kMaxPins are pinned.
+  // False for a bad ID or when maxPins() are pinned.
   bool pin(uint8_t id);
   void unpin(uint8_t id);
   bool pinned(uint8_t id) const;
+  uint8_t maxPins() const { return fMaxPins; }
 
   // The node table. nodeAt(i) for i < nodeCapacity(); a row with id 0 is free.
   const NodeInfo *find(uint8_t id) const;
@@ -134,6 +136,8 @@ protected:
     uint8_t maxSubs;
     NodeListener *listeners;
     uint8_t maxListeners;
+    uint8_t *pins;              // maxPins node IDs, zeroed
+    uint8_t maxPins;
     Client::Storage client;
   };
   explicit Node(const Storage &s);
@@ -180,7 +184,8 @@ private:
   uint8_t fSubCount = 0;
   NodeListener *fListeners;
   uint8_t fMaxListeners;
-  uint8_t fPins[kMaxPins] = {};
+  uint8_t *fPins;
+  uint8_t fMaxPins;
   uint8_t fListenerCount = 0;
 
   CanardInstance fCanard;

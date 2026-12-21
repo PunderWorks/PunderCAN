@@ -25,10 +25,13 @@ struct Sent {
 
 class SimBus {
 public:
-  static constexpr int kMaxPorts = 8;
+  // A full bus: Amidala and every node it tracks.
+  static constexpr int kMaxPorts = 64;
 
-  // Connects a node; returns the CanBus to pass to Node::start().
+  // Connects a node; returns the CanBus to pass to Node::start(), or null
+  // when the bus is full.
   punder_can::CanBus *attach(punder_can::Node &node) {
+    if (fCount >= kMaxPorts) return nullptr;
     Port &p = fPorts[fCount];
     p.bus = this;
     p.index = fCount;
