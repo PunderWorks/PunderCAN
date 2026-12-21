@@ -6,6 +6,7 @@
 //!   out, the bus bit timing, and the data types (standard and `punderworks.*`).
 //! - [`update`]: firmware update over CAN for a board that receives images: the app descriptor,
 //!   the ESP image check, the update marker, the transfer and the confirm-or-roll-back step.
+//! - [`node_ids`]: the bus's static node IDs.
 //! - [`crc32`]: the CRC-32 the update marker uses.
 //!
 //! Everything is plain `no_std` code with no heap and no hardware: a board's firmware keeps only
@@ -15,4 +16,5 @@
 
 pub mod crc32;
 pub mod dronecan;
+pub mod node_ids;
 pub mod update;
