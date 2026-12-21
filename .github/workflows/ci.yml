@@ -180,8 +180,6 @@ jobs:
           scripts/size_m0.sh | tee size.txt
           { echo '### SmallNode on Cortex-M0+'; echo '```'; cat size.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
-  # ── The only required check on main ───────────────────────────────────────
-  # Add every new job to `needs`, or it won't block merges.
   # ── Rust crate (rust/) ────────────────────────────────────────────────────
   # The toolchain comes from rust/rust-toolchain.toml (rustup installs the
   # pinned release, its components and the bare-metal targets). The
@@ -220,6 +218,8 @@ jobs:
           cargo build --locked --release --target riscv32imac-unknown-none-elf
           cargo build --locked --release --target riscv32imc-unknown-none-elf
 
+  # ── The only required check on main ───────────────────────────────────────
+  # Add every new job to `needs`, or it won't block merges.
   ci-result:
     name: CI Result
     if: always()
