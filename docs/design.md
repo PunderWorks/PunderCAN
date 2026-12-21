@@ -1098,7 +1098,7 @@ images on that name (`com.punderworks.droidcanbridge`), so it gets its own servi
 uint8 port
 ---
 uint8 result             # RESULT_OK 0, RESULT_NO_PORT 1
-uint8 profile            # PROFILE_CUSTOM 0, ASTROPIXELS 1, PSI_PRO 2, MAESTRO 3
+uint8 profile            # PROFILE_CUSTOM 0, ASTROPIXELS 1, PSI_PRO 2, MAESTRO 3, HCR 4
 uint32 baud              # in use now
 uint8 format             # in use now: Configure's FORMAT_*
 uint8 host               # the port's host; 0: none

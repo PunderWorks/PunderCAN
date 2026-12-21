@@ -15,6 +15,7 @@ namespace punder_can {
 static_assert(serial::kMaxData == sizeof(((punderworks_serial_Data *)0)->data.data), "Data size");
 static_assert(serial::kMaxLabel == sizeof(((punderworks_serial_GetPortInfoResponse *)0)->label.data), "label size");
 static_assert(serial::kProfileMaestro == PUNDERWORKS_SERIAL_GETPORTINFO_RESPONSE_PROFILE_MAESTRO, "profiles");
+static_assert(serial::kProfileHcr == PUNDERWORKS_SERIAL_GETPORTINFO_RESPONSE_PROFILE_HCR, "profiles");
 static_assert(serial::kResultNoPort == PUNDERWORKS_SERIAL_GETPORTINFO_RESPONSE_RESULT_NO_PORT, "results");
 
 // ---- SerialBridgePort

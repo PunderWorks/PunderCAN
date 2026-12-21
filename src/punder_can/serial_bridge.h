@@ -31,6 +31,7 @@ constexpr uint8_t kProfileCustom = 0;
 constexpr uint8_t kProfileAstroPixels = 1;
 constexpr uint8_t kProfilePsiPro = 2;
 constexpr uint8_t kProfileMaestro = 3;
+constexpr uint8_t kProfileHcr = 4;
 
 constexpr uint8_t kMaxData = 64;          // bytes in one Data message
 constexpr uint8_t kMaxLabel = 32;         // characters in a port's label
