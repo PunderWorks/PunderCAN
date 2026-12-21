@@ -24,6 +24,8 @@ work lands as separate PRs:
    the STM32 adapters live in DroidCANBridge)*
 10. CAPI exchange: `CapiExchangeServer` and `CapiExchangeClient`, CAPI lines over CAN *(done, v0.4.0;
     used by CapabilitiesAPI v0.1.0 and later)*
+11. Serial port info: a bridge port's label and device profile (`punderworks.serial.GetPortInfo`),
+    and the static node IDs in `punder_can/node_ids.h`
 
 ## The PunderWorks CAN bus
 
@@ -32,7 +34,7 @@ work lands as separate PRs:
 | Protocol | DroneCAN (UAVCAN v0) over libcanard |
 | Physical | Classic CAN 2.0B, 29-bit IDs, 1 Mbit/s, no CAN FD |
 | Sample point | 80 %. Per-MCU settings are in [docs/design.md](docs/design.md#bit-timing). |
-| Node IDs | Static for now: Amidala 10, DroidPowerSense 60 + circuit |
+| Node IDs | Static for now: Amidala 10, DroidPowerSense 60 + circuit, DroidCANBridge 70–99 |
 | Vendor IDs | Assigned in [docs/ids.md](docs/ids.md) |
 
 ## Users

@@ -12,6 +12,7 @@
 #include "punderworks.serial.Configure.h"
 #include "punderworks.serial.Credit.h"
 #include "punderworks.serial.Data.h"
+#include "punderworks.serial.GetPortInfo.h"
 #include "uavcan.equipment.power.BatteryInfo.h"
 #include "uavcan.equipment.power.CircuitStatus.h"
 #include "uavcan.protocol.GetNodeInfo.h"

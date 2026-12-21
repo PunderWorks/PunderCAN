@@ -10,6 +10,7 @@
 #include <punderworks.serial.Configure.h>
 #include <punderworks.serial.Credit.h>
 #include <punderworks.serial.Data.h>
+#include <punderworks.serial.GetPortInfo.h>
 
 #include "punder_can/serial_bridge.h"
 #include "punder_can/serial_link.h"
@@ -34,19 +35,35 @@ constexpr uint8_t kBridge = 40;
 constexpr uint8_t kOther = 50;
 
 struct FakeUart : UartControl {
-  uint32_t baud = 9600;
-  uint8_t format = 0;
+  uint32_t rate = 9600;
+  uint8_t fmt = 0;
   int applies = 0;
   uint8_t apply(uint32_t b, uint8_t f, uint32_t *actual) override {
     applies++;
     if (b > 1000000) {
-      *actual = baud;
+      *actual = rate;
       return serial::kResultBadBaud;
     }
-    if (b) baud = b;
-    format = f;
-    *actual = baud;
+    if (b) rate = b;
+    fmt = f;
+    *actual = rate;
     return serial::kResultOk;
+  }
+  uint32_t baud() const override { return rate; }
+  uint8_t format() const override { return fmt; }
+};
+
+struct InfoGot {
+  int calls = 0;
+  CallStatus status = CallStatus::kCancelled;
+  bool hasInfo = false;
+  SerialPortInfo info;
+  static void on(void *ctx, CallStatus st, const SerialPortInfo *i) {
+    InfoGot &g = *static_cast<InfoGot *>(ctx);
+    g.calls++;
+    g.status = st;
+    g.hasInfo = i != nullptr;
+    if (i) g.info = *i;
   }
 };
 
@@ -233,7 +250,7 @@ static void test_configure_makes_the_caller_host_and_grants_credit() {
   TEST_ASSERT_EQUAL(CallStatus::kOk, r.conf.status);
   TEST_ASSERT_EQUAL_UINT8(serial::kResultOk, r.conf.result);
   TEST_ASSERT_EQUAL_UINT32(115200, r.conf.baud);
-  TEST_ASSERT_EQUAL_UINT8(serial::kFormat8E1, r.uart.format);
+  TEST_ASSERT_EQUAL_UINT8(serial::kFormat8E1, r.uart.fmt);
   TEST_ASSERT_TRUE(r.link.configured());
   TEST_ASSERT_EQUAL_UINT8(kAmidala, r.port.host());
   TEST_ASSERT_EQUAL_UINT16(sizeof(r.txBuf), r.link.allowance());
@@ -311,6 +328,141 @@ static void test_malformed_configure_answer() {
   TEST_ASSERT_EQUAL(CallStatus::kOk, c.status);
   TEST_ASSERT_EQUAL_UINT8(serial::kResultBadFormat, c.result);
   TEST_ASSERT_FALSE(odd.configured());
+}
+
+// ---- Port info
+
+static void test_set_info_checks_the_label() {
+  Rig r;
+  TEST_ASSERT_EQUAL_UINT8(serial::kProfileCustom, r.port.profile());
+  TEST_ASSERT_EQUAL_STRING("", r.port.label());
+  TEST_ASSERT_TRUE(r.port.setInfo(serial::kProfilePsiPro, "dome-front-psi"));
+  TEST_ASSERT_EQUAL_UINT8(serial::kProfilePsiPro, r.port.profile());
+  TEST_ASSERT_EQUAL_STRING("dome-front-psi", r.port.label());
+
+  std::string max(serial::kMaxLabel, 'x');
+  TEST_ASSERT_TRUE(r.port.setInfo(9, max.c_str()));  // unknown profiles are kept
+  TEST_ASSERT_EQUAL_STRING(max.c_str(), r.port.label());
+  TEST_ASSERT_EQUAL_UINT8(9, r.port.profile());
+
+  // Refused, changing nothing: too long, a control character, non-ASCII.
+  std::string tooLong(serial::kMaxLabel + 1, 'x');
+  TEST_ASSERT_FALSE(r.port.setInfo(1, tooLong.c_str()));
+  TEST_ASSERT_FALSE(r.port.setInfo(1, "tab\there"));
+  TEST_ASSERT_FALSE(r.port.setInfo(1, "caf\xC3\xA9"));
+  TEST_ASSERT_FALSE(r.port.setInfo(1, "del\x7F"));
+  TEST_ASSERT_EQUAL_UINT8(9, r.port.profile());
+  TEST_ASSERT_EQUAL_STRING(max.c_str(), r.port.label());
+
+  TEST_ASSERT_TRUE(r.port.setInfo(serial::kProfileMaestro, nullptr));  // clears
+  TEST_ASSERT_EQUAL_STRING("", r.port.label());
+  TEST_ASSERT_TRUE(r.port.setInfo(0, " ~"));  // the printable range's ends
+}
+
+static void test_port_info_reports_label_profile_line_and_host() {
+  Rig r;
+  TEST_ASSERT_TRUE(r.port.setInfo(serial::kProfileAstroPixels, "dome-logics"));
+  InfoGot g;
+  TEST_ASSERT_TRUE(r.host.requestPortInfo(kBridge, 0, InfoGot::on, &g) != 0);
+  r.run(10);
+  TEST_ASSERT_EQUAL(1, g.calls);
+  TEST_ASSERT_EQUAL(CallStatus::kOk, g.status);
+  TEST_ASSERT_TRUE(g.hasInfo);
+  TEST_ASSERT_EQUAL_UINT8(serial::kResultOk, g.info.result);
+  TEST_ASSERT_EQUAL_UINT8(serial::kProfileAstroPixels, g.info.profile);
+  TEST_ASSERT_EQUAL_UINT32(9600, g.info.baud);  // the UART's boot setting
+  TEST_ASSERT_EQUAL_UINT8(serial::kFormat8N1, g.info.format);
+  TEST_ASSERT_EQUAL_UINT8(0, g.info.host);
+  TEST_ASSERT_EQUAL_STRING("dome-logics", g.info.label);
+  TEST_ASSERT_EQUAL_UINT8(0, r.port.host());  // asking doesn't make a host
+
+  r.configure(57600, serial::kFormat8E1);
+  std::string max(serial::kMaxLabel, 'z');
+  TEST_ASSERT_TRUE(r.port.setInfo(serial::kProfileCustom, max.c_str()));
+  TEST_ASSERT_TRUE(r.host.requestPortInfo(kBridge, 0, InfoGot::on, &g) != 0);
+  r.run(10);
+  TEST_ASSERT_EQUAL(2, g.calls);
+  TEST_ASSERT_EQUAL_UINT32(57600, g.info.baud);
+  TEST_ASSERT_EQUAL_UINT8(serial::kFormat8E1, g.info.format);
+  TEST_ASSERT_EQUAL_UINT8(kAmidala, g.info.host);
+  TEST_ASSERT_EQUAL_STRING(max.c_str(), g.info.label);
+
+  // A port the bridge doesn't have.
+  TEST_ASSERT_TRUE(r.host.requestPortInfo(kBridge, 3, InfoGot::on, &g) != 0);
+  r.run(10);
+  TEST_ASSERT_EQUAL(3, g.calls);
+  TEST_ASSERT_EQUAL_UINT8(serial::kResultNoPort, g.info.result);
+  TEST_ASSERT_EQUAL_UINT32(0, g.info.baud);
+  TEST_ASSERT_EQUAL_STRING("", g.info.label);
+}
+
+// Several bridges can be asked at once, up to kInfoSlots; then the host
+// refuses until an answer frees a slot. A node without the service times
+// out after both tries.
+static void test_port_info_slots_and_timeouts() {
+  Rig r;
+  InfoGot g[SerialHost::kInfoSlots + 1];
+  for (uint8_t i = 0; i < SerialHost::kInfoSlots; i++) {
+    TEST_ASSERT_TRUE(r.host.requestPortInfo(kOther, 0, InfoGot::on, &g[i]) != 0);
+  }
+  TEST_ASSERT_EQUAL_UINT16(0, r.host.requestPortInfo(kBridge, 0, InfoGot::on, &g[SerialHost::kInfoSlots]));
+  r.run(600);
+  TEST_ASSERT_EQUAL(0, g[0].calls);  // the first try timed out; the second is waiting
+  r.run(500);
+  for (uint8_t i = 0; i < SerialHost::kInfoSlots; i++) {
+    TEST_ASSERT_EQUAL(1, g[i].calls);
+    TEST_ASSERT_EQUAL(CallStatus::kTimeout, g[i].status);
+    TEST_ASSERT_FALSE(g[i].hasInfo);
+  }
+  TEST_ASSERT_TRUE(r.host.requestPortInfo(kBridge, 0, nullptr, nullptr) != 0);  // free again; null callback
+  r.run(10);
+
+  SerialHost loose;  // not attached
+  TEST_ASSERT_EQUAL_UINT16(0, loose.requestPortInfo(kBridge, 0, InfoGot::on, &g[0]));
+}
+
+static void test_malformed_port_info_answer() {
+  Rig r;
+  struct Bad {
+    static void on(void *, Node &node, const CanardRxTransfer &t) {
+      // Empty: too short for the fixed fields.
+      const uint8_t none[1] = {0};
+      node.respond(t, PUNDERWORKS_SERIAL_GETPORTINFO_RESPONSE_SIGNATURE, none, 0);
+    }
+  };
+  Subscription sub;
+  sub.type = CanardTransferTypeRequest;
+  sub.dataTypeId = PUNDERWORKS_SERIAL_GETPORTINFO_ID;
+  sub.signature = PUNDERWORKS_SERIAL_GETPORTINFO_SIGNATURE;
+  sub.handler = Bad::on;
+  TEST_ASSERT_TRUE(r.other.subscribe(sub));
+  InfoGot g;
+  TEST_ASSERT_TRUE(r.host.requestPortInfo(kOther, 0, InfoGot::on, &g) != 0);
+  r.run(10);
+  TEST_ASSERT_EQUAL(1, g.calls);
+  TEST_ASSERT_EQUAL(CallStatus::kOk, g.status);
+  TEST_ASSERT_FALSE(g.hasInfo);
+  TEST_ASSERT_EQUAL_UINT32(1, r.host.stats().malformed);
+}
+
+// The bridge doesn't answer a request that doesn't decode.
+static void test_bridge_ignores_a_malformed_port_info_request() {
+  Rig r;
+  CallSpec spec;
+  spec.dest = kBridge;
+  spec.serviceId = PUNDERWORKS_SERIAL_GETPORTINFO_ID;
+  spec.signature = PUNDERWORKS_SERIAL_GETPORTINFO_SIGNATURE;
+  spec.timeoutMs = 100;
+  struct Got {
+    static void on(void *ctx, Node &, CallStatus st, const CanardRxTransfer *) {
+      *static_cast<CallStatus *>(ctx) = st;
+    }
+  };
+  CallStatus st = CallStatus::kCancelled;
+  const uint8_t none[1] = {0};
+  TEST_ASSERT_TRUE(r.other.client().call(spec, none, 0, Got::on, &st) != 0);  // no port byte
+  r.run(150);
+  TEST_ASSERT_EQUAL(CallStatus::kTimeout, st);
 }
 
 // ---- Host to device
@@ -711,6 +863,11 @@ int main(int, char **) {
   RUN_TEST(test_configure_errors);
   RUN_TEST(test_configure_needs_a_host_and_times_out);
   RUN_TEST(test_malformed_configure_answer);
+  RUN_TEST(test_set_info_checks_the_label);
+  RUN_TEST(test_port_info_reports_label_profile_line_and_host);
+  RUN_TEST(test_port_info_slots_and_timeouts);
+  RUN_TEST(test_malformed_port_info_answer);
+  RUN_TEST(test_bridge_ignores_a_malformed_port_info_request);
   RUN_TEST(test_host_to_device_stays_within_credit);
   RUN_TEST(test_write_refuses_what_does_not_fit);
   RUN_TEST(test_credit_repeats_every_second);

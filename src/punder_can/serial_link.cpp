@@ -6,6 +6,7 @@
 #include <punderworks.serial.Configure.h>
 #include <punderworks.serial.Credit.h>
 #include <punderworks.serial.Data.h>
+#include <punderworks.serial.GetPortInfo.h>
 
 #include "punder_can/node.h"
 
@@ -160,6 +161,61 @@ void SerialHost::onNode(void *ctx, Node &, const NodeInfo &info, NodeEvent ev) {
   for (uint8_t i = 0; i < h.fCount; i++) {
     if (h.fLinks[i]->bridge() == info.id) h.fLinks[i]->lostBridge();
   }
+}
+
+CallHandle SerialHost::requestPortInfo(uint8_t bridge, uint8_t port, PortInfoCallback cb, void *ctx) {
+  if (!fNode) return 0;
+  InfoSlot *slot = nullptr;
+  for (InfoSlot &s : fInfoSlots) {
+    if (!s.used) {
+      slot = &s;
+      break;
+    }
+  }
+  if (!slot) return 0;
+  punderworks_serial_GetPortInfoRequest req;
+  req.port = port;
+  uint8_t buf[PUNDERWORKS_SERIAL_GETPORTINFO_REQUEST_MAX_SIZE];
+  uint32_t len = punderworks_serial_GetPortInfoRequest_encode(&req, buf);
+  CallSpec spec;
+  spec.dest = bridge;
+  spec.serviceId = PUNDERWORKS_SERIAL_GETPORTINFO_ID;
+  spec.signature = PUNDERWORKS_SERIAL_GETPORTINFO_SIGNATURE;
+  spec.priority = serial::kPortInfoPriority;
+  spec.tries = 2;  // a read: safe to resend
+  spec.timeoutMs = 500;
+  slot->owner = this;
+  slot->cb = cb;
+  slot->ctx = ctx;
+  slot->used = true;
+  CallHandle h = fNode->client().call(spec, buf, (uint16_t)len, onPortInfo, slot);
+  if (!h) slot->used = false;
+  return h;
+}
+
+void SerialHost::onPortInfo(void *ctx, Node &, CallStatus status, const CanardRxTransfer *t) {
+  InfoSlot &slot = *static_cast<InfoSlot *>(ctx);
+  PortInfoCallback cb = slot.cb;
+  void *cbCtx = slot.ctx;
+  slot.used = false;  // free before the callback, which may ask again
+  SerialPortInfo info;
+  bool ok = false;
+  if (status == CallStatus::kOk) {
+    punderworks_serial_GetPortInfoResponse res;
+    if (punderworks_serial_GetPortInfoResponse_decode(t, &res)) {
+      slot.owner->fStats.malformed++;
+    } else {
+      info.result = res.result;
+      info.profile = res.profile;
+      info.baud = res.baud;
+      info.format = res.format;
+      info.host = res.host;
+      memcpy(info.label, res.label.data, res.label.len);
+      info.label[res.label.len] = '\0';
+      ok = true;
+    }
+  }
+  if (cb) cb(cbCtx, status, ok ? &info : nullptr);
 }
 
 void SerialHost::send(SerialLink &l) {

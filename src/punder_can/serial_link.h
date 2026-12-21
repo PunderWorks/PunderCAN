@@ -15,6 +15,16 @@
 
 namespace punder_can {
 
+// A bridge port's punderworks.serial.GetPortInfo answer.
+struct SerialPortInfo {
+  uint8_t result = 0;           // serial::kResultOk or kResultNoPort
+  uint8_t profile = 0;          // serial::kProfile*
+  uint32_t baud = 0;            // in use now
+  uint8_t format = 0;           // serial::kFormat* in use now
+  uint8_t host = 0;             // the port's host; 0: none
+  char label[serial::kMaxLabel + 1] = {};   // NUL-terminated; "": none
+};
+
 class SerialLink {
 public:
   // Bytes from the device, valid only during the call.
@@ -90,11 +100,20 @@ private:
 class SerialHost {
 public:
   static constexpr uint8_t kMaxLinks = 4;
+  // requestPortInfo() calls that may wait for an answer at once. The node's
+  // Client must also have a free slot for each.
+  static constexpr uint8_t kInfoSlots = 4;
+
+  // Runs exactly once per sent request. `info` is the answer, valid only
+  // during the call; null unless status is kOk and the answer decoded (one
+  // that didn't is counted in stats().malformed).
+  typedef void (*PortInfoCallback)(void *ctx, CallStatus status, const SerialPortInfo *info);
 
   struct Stats {
     uint32_t sendFailed = 0;    // broadcasts the node refused (retried)
     uint32_t poolWaits = 0;     // Data held back to keep serial::kPoolReserve free
     uint32_t pinFailed = 0;     // a bridge couldn't be pinned (Node::kMaxPins taken)
+    uint32_t malformed = 0;     // GetPortInfo answers that didn't decode
   };
 
   // Registers Data, Credit and a node listener. Call once at boot, before
@@ -107,17 +126,33 @@ public:
   // Sends queued bytes within each link's credit. Call every loop.
   void tick(uint32_t nowMs);
 
+  // Asks `bridge` for port `port`'s label, profile and line settings (after
+  // attach). The bridge needn't have a link here: ask any node that
+  // identifies as a bridge. A read, so it is tried twice. Returns 0 (and no
+  // callback) if not sent: not attached, every slot busy, or the Client
+  // refused.
+  CallHandle requestPortInfo(uint8_t bridge, uint8_t port, PortInfoCallback cb, void *ctx);
+
   const Stats &stats() const { return fStats; }
 
 private:
   static void onData(void *ctx, Node &node, const CanardRxTransfer &t);
   static void onCredit(void *ctx, Node &node, const CanardRxTransfer &t);
   static void onNode(void *ctx, Node &node, const NodeInfo &info, NodeEvent ev);
+  static void onPortInfo(void *ctx, Node &node, CallStatus status, const CanardRxTransfer *t);
   SerialLink *find(uint8_t bridge, uint8_t port) const;
   void send(SerialLink &link);
 
+  struct InfoSlot {
+    SerialHost *owner = nullptr;
+    PortInfoCallback cb = nullptr;
+    void *ctx = nullptr;
+    bool used = false;
+  };
+
   Node *fNode = nullptr;
   SerialLink *fLinks[kMaxLinks] = {};
+  InfoSlot fInfoSlots[kInfoSlots];
   uint8_t fCount = 0;
   uint8_t fDataTid = 0;
   Stats fStats;

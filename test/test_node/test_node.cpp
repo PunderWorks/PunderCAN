@@ -11,6 +11,7 @@
 #include <uavcan.protocol.GetNodeInfo.h>
 #include <uavcan.protocol.NodeStatus.h>
 
+#include "punder_can/node_ids.h"
 #include "punder_can/static_node.h"
 #include "sim_bus.h"
 
@@ -1032,8 +1033,24 @@ static void test_a_full_pool_drops_and_counts_received_transfers() {
   TEST_ASSERT_EQUAL_UINT16(8, small.poolStats().peak);
 }
 
+// The bus's static IDs (docs/design.md, "The bus"): boards on both sides
+// check against these, so they never move.
+static void test_static_node_ids() {
+  TEST_ASSERT_EQUAL_UINT8(10, node_ids::kAmidala);
+  TEST_ASSERT_EQUAL_UINT8(60, node_ids::kDpsBase);
+  TEST_ASSERT_EQUAL_UINT8(70, node_ids::kBridgeMin);
+  TEST_ASSERT_EQUAL_UINT8(99, node_ids::kBridgeMax);
+  TEST_ASSERT_FALSE(node_ids::isBridge(69));
+  TEST_ASSERT_TRUE(node_ids::isBridge(70));
+  TEST_ASSERT_TRUE(node_ids::isBridge(99));
+  TEST_ASSERT_FALSE(node_ids::isBridge(100));
+  TEST_ASSERT_FALSE(node_ids::isBridge(node_ids::kAmidala));
+  TEST_ASSERT_FALSE(node_ids::isBridge(node_ids::kDpsBase + 2));
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
+  RUN_TEST(test_static_node_ids);
   RUN_TEST(test_start_rejects_bad_ids_and_null_bus);
   RUN_TEST(test_off_node_ignores_everything);
   RUN_TEST(test_placement_new_into_caller_memory);

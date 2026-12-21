@@ -25,9 +25,18 @@ constexpr uint8_t kResultNoPort = 1;
 constexpr uint8_t kResultBadBaud = 2;
 constexpr uint8_t kResultBadFormat = 3;
 
+// punderworks.serial.GetPortInfo's profiles: what a port is connected to.
+// Bridges store these numbers, so a value never changes meaning.
+constexpr uint8_t kProfileCustom = 0;
+constexpr uint8_t kProfileAstroPixels = 1;
+constexpr uint8_t kProfilePsiPro = 2;
+constexpr uint8_t kProfileMaestro = 3;
+
 constexpr uint8_t kMaxData = 64;          // bytes in one Data message
+constexpr uint8_t kMaxLabel = 32;         // characters in a port's label
 constexpr uint8_t kDataPriority = 16;     // Data and Credit
 constexpr uint8_t kConfigurePriority = 24;
+constexpr uint8_t kPortInfoPriority = 24;
 // Pool blocks Data never takes: room to receive, and to send NodeStatus,
 // Credit and answers, while a busy bus keeps frames queued.
 constexpr uint16_t kPoolReserve = 8;
@@ -41,6 +50,11 @@ public:
   // (already checked). Sets *actualBaud to the rate now in use. Returns
   // serial::kResultOk or kResultBadBaud.
   virtual uint8_t apply(uint32_t baud, uint8_t format, uint32_t *actualBaud) = 0;
+  // The baud rate and serial::kFormat* in use now, however they were set
+  // (Configure, or the firmware's own defaults at boot). GetPortInfo
+  // reports them.
+  virtual uint32_t baud() const = 0;
+  virtual uint8_t format() const = 0;
 };
 
 // One UART: its two byte buffers and its host. The bridge pins the host in
@@ -70,8 +84,17 @@ public:
   // Up to `max` of the host's bytes for the UART's TX; returns the count.
   uint16_t nextUartTx(uint8_t *out, uint16_t max);
 
+  // Sets what GetPortInfo reports: a serial::kProfile* (any value; a newer
+  // bridge may know profiles this library doesn't name) and the builder's
+  // label, NUL-terminated, at most serial::kMaxLabel printable ASCII
+  // characters (null or "": none). Returns false, changing nothing, for a
+  // label too long or with other characters.
+  bool setInfo(uint8_t profile, const char *label);
+
   uint8_t port() const { return fPort; }
   uint8_t host() const { return fHost; }  // 0: none
+  uint8_t profile() const { return fProfile; }
+  const char *label() const { return fLabel; }
   uint16_t pendingToHost() const { return fRx.size(); }
   uint16_t pendingToDevice() const { return fTx.size(); }
   const Stats &stats() const { return fStats; }
@@ -86,6 +109,8 @@ private:
   ByteRing fTx;
   UartControl &fUart;
   uint8_t fHost = 0;
+  uint8_t fProfile = serial::kProfileCustom;
+  char fLabel[serial::kMaxLabel + 1] = {};
   uint8_t fSendSeq = 0;         // next Data seq to the host
   uint8_t fExpectSeq = 0;       // next Data seq from the host
   bool fCreditDue = false;
@@ -104,13 +129,13 @@ public:
   struct Stats {
     uint32_t sendFailed = 0;    // broadcasts the node refused (retried)
     uint32_t poolWaits = 0;     // Data held back to keep serial::kPoolReserve free
-    uint32_t replyFailed = 0;   // Configure answers the node refused
+    uint32_t replyFailed = 0;   // Configure and GetPortInfo answers the node refused
     uint32_t hostsLost = 0;     // hosts forgotten when they went offline or restarted
     uint32_t pinFailed = 0;     // a host couldn't be pinned (Node::kMaxPins taken)
   };
 
-  // Registers Data, Configure and a node listener. Call once at boot, before
-  // start(). False if a table is full.
+  // Registers Data, Configure, GetPortInfo and a node listener. Call once at
+  // boot, before start(). False if a table is full.
   bool attach(Node &node);
   // Adds a port (before start()). False when full or the number is taken.
   bool add(SerialBridgePort &port);
@@ -122,6 +147,7 @@ public:
 private:
   static void onData(void *ctx, Node &node, const CanardRxTransfer &t);
   static void onConfigure(void *ctx, Node &node, const CanardRxTransfer &t);
+  static void onPortInfo(void *ctx, Node &node, const CanardRxTransfer &t);
   static void onNode(void *ctx, Node &node, const NodeInfo &info, NodeEvent ev);
   SerialBridgePort *find(uint8_t port) const;
   void setHost(SerialBridgePort &p, uint8_t host);

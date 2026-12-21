@@ -15,6 +15,7 @@
 #include <punderworks.serial.Configure.h>
 #include <punderworks.serial.Credit.h>
 #include <punderworks.serial.Data.h>
+#include <punderworks.serial.GetPortInfo.h>
 #include <punderworks.power.Command.h>
 #include <punderworks.power.Event.h>
 #include <punderworks.power.GetBatteryPreset.h>
@@ -369,6 +370,18 @@ static void test_protocol_command_serial_ids() {
   TEST_ASSERT_EQUAL_UINT16(20640, PUNDERWORKS_SERIAL_DATA_ID);
   TEST_ASSERT_EQUAL_UINT16(20641, PUNDERWORKS_SERIAL_CREDIT_ID);
   TEST_ASSERT_EQUAL_UINT16(228, PUNDERWORKS_SERIAL_CONFIGURE_ID);
+  TEST_ASSERT_EQUAL_UINT16(229, PUNDERWORKS_SERIAL_GETPORTINFO_ID);
+}
+
+// Bridges store profile numbers in their settings, and Amidala reads them:
+// a value never changes meaning.
+static void test_port_info_profiles_are_frozen() {
+  TEST_ASSERT_EQUAL_UINT8(0, PUNDERWORKS_SERIAL_GETPORTINFO_RESPONSE_PROFILE_CUSTOM);
+  TEST_ASSERT_EQUAL_UINT8(1, PUNDERWORKS_SERIAL_GETPORTINFO_RESPONSE_PROFILE_ASTROPIXELS);
+  TEST_ASSERT_EQUAL_UINT8(2, PUNDERWORKS_SERIAL_GETPORTINFO_RESPONSE_PROFILE_PSI_PRO);
+  TEST_ASSERT_EQUAL_UINT8(3, PUNDERWORKS_SERIAL_GETPORTINFO_RESPONSE_PROFILE_MAESTRO);
+  // The label is the tail array: no length byte. 6 frames at most.
+  TEST_ASSERT_EQUAL(41, PUNDERWORKS_SERIAL_GETPORTINFO_RESPONSE_MAX_SIZE);
 }
 
 // Safety goes out 10 times a second: it must stay one frame.
@@ -497,5 +510,6 @@ int main(int, char **) {
   RUN_TEST(test_safety_is_one_frame);
   RUN_TEST(test_text_command_request);
   RUN_TEST(test_serial_data_credit_and_configure);
+  RUN_TEST(test_port_info_profiles_are_frozen);
   return UNITY_END();
 }
