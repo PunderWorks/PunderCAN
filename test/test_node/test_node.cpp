@@ -445,8 +445,9 @@ static void test_pins_are_sized_by_the_board() {
 // Amidala on a full bus: DPS and its circuits, the body, the dome, ten
 // WirelessCAN gateways and all thirty bridges (every bridge pinned) are in
 // its table at once, and every one is identified. The other nodes get 4 KB
-// pools: every node keeps a libcanard receive state (one pool block) per
-// node whose NodeStatus it hears, so 45 peers would fill a SmallNode's 32.
+// pools: they all start together and each asks GetNodeInfo of the first
+// nodes it hears, so those get about 45 requests at once, and that many
+// replies don't fit a SmallNode's 32 blocks or a BridgeNode's 64.
 static void test_amidala_tracks_a_full_bus() {
   typedef StaticNode<4096, 8, 8, 2, 2, 4, 8> Peer;
   SimBus bus;
@@ -480,6 +481,72 @@ static void test_amidala_tracks_a_full_bus() {
   TEST_ASSERT_EQUAL_UINT32(0, amidala->stats().txQueueFull);
   for (Peer *n : others) delete n;
   delete amidala;
+}
+
+// A NodeStatus is read straight from its frame and never reaches libcanard
+// (v0.8.1), which kept a receive state (a pool block) for each node it heard,
+// until that node had been silent 2 s. A SmallNode on a bus of 120 nodes once
+// had all 32 blocks taken that way and couldn't send its own NodeStatus.
+static void test_node_status_takes_no_pool() {
+  SimBus bus;
+  SmallNode a;
+  a.start(10, bus.attach(a), kT0);
+  uint32_t now = kOnlineAt;
+  bus.run(kT0, now);
+  auto statusSent = [&bus]() {
+    uint32_t n = 0;
+    for (const sim::Sent &f : bus.sent()) n += sim::isNodeStatus(f.frame);
+    return n;
+  };
+  uint32_t sent = statusSent();
+  for (uint32_t s = 1; s <= 5; s++) {
+    for (uint8_t id = 11; id < 126; id++) {
+      if (id != 10) bus.inject(sim::nodeStatusFrame(id, s, (uint8_t)s), now);
+    }
+    bus.run(now, now + 1000);
+    now += 1000;
+  }
+  TEST_ASSERT_EQUAL_UINT32(0, a.stats().rxOutOfMemory);
+  TEST_ASSERT_EQUAL_UINT32(0, a.stats().txQueueFull);
+  TEST_ASSERT_TRUE(statusSent() >= sent + 5);
+}
+
+// One that isn't a whole single frame, or comes from an anonymous node, is
+// dropped; a repeat (even of the same transfer ID) refreshes the row.
+static void test_only_whole_node_status_frames_count() {
+  SimBus bus;
+  SmallNode a;
+  a.start(10, bus.attach(a), kT0);
+  uint32_t now = kOnlineAt;
+  bus.run(kT0, now);
+  uint32_t before = a.stats().rxTransfers;
+
+  CanardCANFrame start = sim::nodeStatusFrame(20, 5);
+  start.data[start.data_len - 1] &= (uint8_t)~0x40;  // start, no end
+  bus.inject(start, now);
+  CanardCANFrame end = sim::nodeStatusFrame(21, 5);
+  end.data[end.data_len - 1] &= (uint8_t)~0x80;  // end, no start
+  bus.inject(end, now);
+  CanardCANFrame shortFrame = sim::nodeStatusFrame(22, 5);
+  shortFrame.data_len = 5;
+  shortFrame.data[4] = 0xC0;
+  bus.inject(shortFrame, now);
+  bus.inject(sim::nodeStatusFrame(0, 5), now);  // anonymous
+  TEST_ASSERT_NULL(a.find(20));
+  TEST_ASSERT_NULL(a.find(21));
+  TEST_ASSERT_NULL(a.find(22));
+  TEST_ASSERT_NULL(a.find(0));
+  TEST_ASSERT_EQUAL_UINT32(before, a.stats().rxTransfers);
+
+  bus.inject(sim::nodeStatusFrame(23, 5, 3, 1, 2, 0x1234), now);
+  bus.inject(sim::nodeStatusFrame(23, 6, 3, 1, 2, 0x1234), now + 10);  // same transfer ID
+  const NodeInfo *n = a.find(23);
+  TEST_ASSERT_NOT_NULL(n);
+  TEST_ASSERT_EQUAL_UINT32(6, n->uptimeS);
+  TEST_ASSERT_EQUAL_UINT8(1, n->health);
+  TEST_ASSERT_EQUAL_UINT8(2, n->mode);
+  TEST_ASSERT_EQUAL_UINT16(0x1234, n->vendorStatus);
+  TEST_ASSERT_EQUAL_UINT32(before + 2, a.stats().rxTransfers);
 }
 
 // A pinned node joining a table full of online nodes takes the row of the
@@ -1120,6 +1187,8 @@ int main(int, char **) {
   RUN_TEST(test_static_node_ids);
   RUN_TEST(test_pins_are_sized_by_the_board);
   RUN_TEST(test_amidala_tracks_a_full_bus);
+  RUN_TEST(test_node_status_takes_no_pool);
+  RUN_TEST(test_only_whole_node_status_frames_count);
   RUN_TEST(test_start_rejects_bad_ids_and_null_bus);
   RUN_TEST(test_off_node_ignores_everything);
   RUN_TEST(test_placement_new_into_caller_memory);

@@ -927,10 +927,9 @@ static void test_remove_drops_a_link_and_its_pin() {
 // reaches all of them: each bridge's device gets the bytes meant for it, and
 // Amidala gets each device's reply.
 //
-// The bridges are BridgeNodes with a 4 KB pool. libcanard keeps a receive
-// state for each node whose NodeStatus it hears and frees it only after 2 s of
-// silence, so on a bus of 31 nodes each bridge holds 30 pool blocks for good,
-// and a 2 KB BridgeNode (64 blocks) has too few left to send.
+// The bridges are BridgeNodes with a 4 KB pool: they start together and each
+// asks GetNodeInfo of the first nodes it hears, and the 30 replies one bridge
+// then owes don't fit a 2 KB BridgeNode's 64 blocks.
 static void test_amidala_hosts_every_bridge() {
   typedef StaticNode<4096, 8, 12, 4, 4, 8, 8> RoomyBridge;
   struct Bridge {

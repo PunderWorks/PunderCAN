@@ -18,6 +18,8 @@
 #include "punder_can/types.h"
 #include "punder_can/usec_clock.h"
 
+struct uavcan_protocol_NodeStatus;
+
 namespace punder_can {
 
 namespace detail {
@@ -166,7 +168,8 @@ private:
   // Node table
   detail::NodeSlot *slot(uint8_t id);
   detail::NodeSlot *addSlot(uint8_t id);
-  void onNodeStatus(const CanardRxTransfer &t);
+  void onNodeStatusFrame(const CanardCANFrame &frame);
+  void onNodeStatus(uint8_t source, const uavcan_protocol_NodeStatus &msg);
   void seen(detail::NodeSlot &s);
   void askAgain(detail::NodeSlot &s);
   void tickNodes();
