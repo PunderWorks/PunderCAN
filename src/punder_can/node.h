@@ -29,6 +29,7 @@ struct NodeSlot {
   uint8_t infoTries = 0;      // unanswered GetNodeInfo requests so far
   CallHandle infoCall = 0;    // the GetNodeInfo in flight, or 0
   bool ask = false;           // GetNodeInfo wanted
+  uint32_t askAtMs = 0;       // not before this time (see Node::askDelayMs())
 };
 }  // namespace detail
 
@@ -41,6 +42,10 @@ public:
   static constexpr uint32_t kOfflineMs = 3000;
   static constexpr uint8_t kInfoTries = 3;
   static constexpr uint32_t kInfoTimeoutMs = 1000;
+  // A node waits askDelayMs() before asking GetNodeInfo of a node that
+  // appeared, restarted or came back: (own ID % kAskSteps) * kAskStepMs.
+  static constexpr uint32_t kAskStepMs = 25;
+  static constexpr uint8_t kAskSteps = 64;
   // Pins a node holds unless its StaticNode asks for more (MaxPins).
   static constexpr uint8_t kDefaultPins = 4;
 
@@ -105,6 +110,13 @@ public:
   void unpin(uint8_t id);
   bool pinned(uint8_t id) const;
   uint8_t maxPins() const { return fMaxPins; }
+  // How long this node waits before asking GetNodeInfo of a node that
+  // appeared, restarted or came back (0 to 1575 ms). Every node hears that
+  // NodeStatus at the same moment, so without a wait a bus of nodes that
+  // started together would all ask the same node at once, and it couldn't
+  // queue that many replies. The wait comes from the node ID, so the asks
+  // spread out, and stays the same for each retry.
+  uint32_t askDelayMs() const { return (uint32_t)(fNodeId % kAskSteps) * kAskStepMs; }
 
   // The node table. nodeAt(i) for i < nodeCapacity(); a row with id 0 is free.
   const NodeInfo *find(uint8_t id) const;
@@ -169,9 +181,11 @@ private:
   detail::NodeSlot *slot(uint8_t id);
   detail::NodeSlot *addSlot(uint8_t id);
   void onNodeStatusFrame(const CanardCANFrame &frame);
+  void onNodeInfoRequestFrame(const CanardCANFrame &frame);
   void onNodeStatus(uint8_t source, const uavcan_protocol_NodeStatus &msg);
   void seen(detail::NodeSlot &s);
   void askAgain(detail::NodeSlot &s);
+  void wantInfo(detail::NodeSlot &s);
   void tickNodes();
   void ask(detail::NodeSlot &s);
   static void onNodeInfo(void *ctx, Node &node, CallStatus status, const CanardRxTransfer *t);

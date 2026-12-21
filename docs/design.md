@@ -368,7 +368,8 @@ Design notes on the API:
   from the setters. Uptime counts from `start()`.
 - **GetNodeInfo server:** always on. It answers from `Identity` and the current status.
 - **Node table:** filled from every NodeStatus. A new node, a node whose uptime went backwards, or one that comes back
-  after `kOfflineMs` (3 s, three missed NodeStatus) gets a GetNodeInfo request (3 tries). The
+  after `kOfflineMs` (3 s, three missed NodeStatus) gets a GetNodeInfo request (3 tries), after
+  this node's `askDelayMs()` (v0.8.2). The
   table keeps the reply. When it's full, a new node takes the slot of the node offline longest.
   A node that is still online is never evicted for an unpinned one. If every slot is online, the
   new node waits, ignored, until a slot frees, and `tableFull` counts it.
@@ -426,11 +427,16 @@ Design notes on the API:
   isn't a whole NodeStatus (both tail bits, 8 bytes), or comes from node 0, is dropped. A repeat
   just refreshes the row, so libcanard's transfer-ID checks aren't missed. Other types still go
   through libcanard: their duplicates matter.
-- **GetNodeInfo storm at power-on (open).** Every node asks GetNodeInfo of each new node in its
-  table. When 30 or more PunderCAN nodes start together, the first nodes everyone hears each owe
-  about that many replies at once (about 7 frames each). That doesn't fit a `SmallNode`'s or
-  `BridgeNode`'s pool, so some replies are never queued and those nodes can stay unidentified
-  after 3 tries. The full-bus tests give their peers 4 KB pools for now.
+- **GetNodeInfo at power-on** (v0.8.2). Every node asks GetNodeInfo of each new node in its
+  table. When a full bus starts together, the first nodes everyone hears each got about 45
+  requests within a second and owed that many replies (about 7 frames each), more than a
+  `SmallNode` or `BridgeNode` pool holds, so some stayed unidentified. Two changes:
+  - A node waits `askDelayMs()` before asking a node that appeared, restarted or came back:
+    `(own ID % 64) × 25 ms`, 0 to 1575 ms. Every bridge ID gets its own step, and no step is
+    shared by more than two IDs. Retries keep the offset, so the asks stay spread out.
+  - GetNodeInfo requests to this node skip libcanard, like NodeStatus: each asker would hold a
+    receive state here for 2 s or more. The request is empty, so always one frame, and answering a
+    repeat twice is harmless. Anything that isn't a single empty frame is dropped.
 - **Flush:** after every send and every received frame, drain libcanard's queue into `CanBus`
   until it refuses a frame.
 - **Housekeeping:** `canardCleanupStaleTransfers` once a second.
@@ -1388,6 +1394,7 @@ DPS's `dps-core` moved here as the `pundercan` crate in `rust/`.
 | CAPI exchange: service 243 in a new `punderworks.capi` block, one CAPI line per call by index, never resent | Proposed |
 | Wireless link status: message 20700 with up to 6 nested peers, 1 Hz, priority 24 | Decided |
 | NodeStatus decoded from its frame, never through libcanard, so it holds no pool (v0.8.1) | Decided |
+| GetNodeInfo asks wait an ID-based delay (25 ms steps, up to 1575 ms); requests to us answered from the frame, without libcanard (v0.8.2) | Decided |
 | Sizes the board picks (v0.8.0): StaticNode's `MaxPins`, `StaticSerialHost<MaxLinks, InfoSlots>`; `AmidalaNode` tracks a full bus (48 rows, 32 pins, 64 pending calls, 8 KB pool) in PSRAM | Decided |
 | Serial port info: service 229, the builder's label and a shared profile table, answered by `SerialBridge` | Decided |
 | Shared Rust crate `pundercan` in `rust/`, moved from DPS's `dps-core`; types by hand first, generation later; one tag for both languages (Jessica, 2026-12-21). Replaces "DPS takes only DSDL" for Rust boards | Decided |

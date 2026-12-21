@@ -926,14 +926,9 @@ static void test_remove_drops_a_link_and_its_pin() {
 // Amidala hosts a port on every bridge in the 70-99 block at once and
 // reaches all of them: each bridge's device gets the bytes meant for it, and
 // Amidala gets each device's reply.
-//
-// The bridges are BridgeNodes with a 4 KB pool: they start together and each
-// asks GetNodeInfo of the first nodes it hears, and the 30 replies one bridge
-// then owes don't fit a 2 KB BridgeNode's 64 blocks.
 static void test_amidala_hosts_every_bridge() {
-  typedef StaticNode<4096, 8, 12, 4, 4, 8, 8> RoomyBridge;
   struct Bridge {
-    RoomyBridge node;
+    BridgeNode node;
     FakeUart uart;
     uint8_t rx[128];
     uint8_t tx[128];
@@ -1002,6 +997,10 @@ static void test_amidala_hosts_every_bridge() {
     TEST_ASSERT_EQUAL_STRING(("ok " + std::to_string(i)).c_str(), links[i]->got.bytes.c_str());
   }
   TEST_ASSERT_EQUAL_UINT32(0, amidala->stats().rxOutOfMemory);
+  for (Bridge *b : bridges) {
+    TEST_ASSERT_EQUAL_UINT32(0, b->node.stats().rxOutOfMemory);
+    TEST_ASSERT_EQUAL_UINT32(0, b->node.stats().txQueueFull);
+  }
   for (Link *l : links) delete l;
   for (Bridge *b : bridges) delete b;
   delete host;
