@@ -1265,8 +1265,9 @@ the Rust boards share one implementation, as the C++ boards share `src/`, the ge
 DPS's `dps-core` moved here as the `pundercan` crate in `rust/`.
 
 - **What it holds.** `dronecan`: the wire encoding (bits, float16, the transfer CRC), frames,
-  splitting transfers into frames and reassembling them, the bit timing, the standard types the
-  boards use and the `punderworks.*` types; `param` (GetSet and ExecuteOpcode over a board's
+  splitting transfers into frames and reassembling them, the bit timing (plain numbers for the
+  ESP32-C5 and for the classic TWAI on the C3 and S3: 1 Mbit/s, and 500 kbit/s for other buses),
+  the standard types the boards use and the `punderworks.*` types; `param` (GetSet and ExecuteOpcode over a board's
   `ParamTable`) and `node` (NodeStatus during an update, the GetNodeInfo response).
   `update`: the app descriptor and its scanner, the ESP image check, the update marker, the
   transfer from `BeginFirmwareUpdate` to the restart, and confirm-or-roll-back. `crc32`.
