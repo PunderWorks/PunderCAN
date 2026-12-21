@@ -36,6 +36,7 @@ Types (plus the types they contain):
 - `punderworks.serial.Data`
 - `punderworks.serial.Credit`
 - `punderworks.serial.Configure`
+- `punderworks.serial.GetPortInfo`
 - `punderworks.capi.Exchange`
 
 Licences: libcanard and the DSDL definitions are MIT (`LICENSE-libcanard`,

@@ -41,6 +41,7 @@ A family that fills its block gets a second block from the reserved ranges, reco
 | 20641 | Message | `punderworks.serial.Credit` | `0x7C83E040E66E3D92` | PunderCAN v0.3 |
 | 228 | Service | `punderworks.serial.Configure` | `0xB50B1A20DAA6CC1B` | PunderCAN v0.3 |
 | 243 | Service | `punderworks.capi.Exchange` | `0x09E325B64DB7F950` | PunderCAN v0.4 |
+| 229 | Service | `punderworks.serial.GetPortInfo` | `0x9D0ABEB04D1E4DD4` | PunderCAN v0.5 |
 
 These four are frozen: DroidPowerSense boards using them are already built.
 

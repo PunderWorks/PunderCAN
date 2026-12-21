@@ -1,0 +1,28 @@
+#
+# Who a DroidCANBridge port is and how it's set: the builder's label, the device profile, and the
+# line settings in use. Any node may ask; it changes nothing. The label lives here, not in
+# GetNodeInfo's name, because firmware update matches images on that name. See docs/design.md,
+# "Port info".
+#
+
+uint8 port
+
+---
+
+uint8 RESULT_OK = 0
+uint8 RESULT_NO_PORT = 1        # the other fields are 0 and the label is empty
+uint8 result
+
+# What the port is connected to. A value never changes meaning once shipped: a new profile takes
+# the next number.
+uint8 PROFILE_CUSTOM = 0        # baud and format set by the builder
+uint8 PROFILE_ASTROPIXELS = 1   # AstroPixels / AstroPixelsPlus dome lighting
+uint8 PROFILE_PSI_PRO = 2       # PSI Pro Connected
+uint8 PROFILE_MAESTRO = 3       # Pololu Maestro servo controller
+uint8 profile
+
+uint32 baud                     # the baud rate in use now
+uint8 format                    # in use now: serial.Configure's FORMAT_*
+uint8 host                      # the port's host; 0: none
+
+uint8[<=32] label               # printable ASCII, set by the builder; empty: none

@@ -23,7 +23,7 @@ DroidPowerSense stays in Rust and takes only the DSDL from here.
 | Protocol | DroneCAN (UAVCAN v0) over libcanard. Not Cyphal. |
 | Physical | Classic CAN 2.0B, 29-bit IDs, 1 Mbit/s. No CAN FD: Amidala's ESP32-S3 has classic CAN only. |
 | Bit timing | 1 Mbit/s, sample point 80 %. See [Bit timing](#bit-timing). |
-| Node IDs | Static for now: Amidala 10, DPS 60 + circuit (61, 62). Dynamic allocation, with Amidala as allocator, later. |
+| Node IDs | Static for now: Amidala 10, DPS 60 + circuit (61, 62), DroidCANBridge 70–99 (one each; no other board takes an ID in that block). The numbers are constants in `punder_can/node_ids.h`. Dynamic allocation, with Amidala as allocator, later. |
 | Priorities | 8 safety and events, 16 data, 24 status. Responses take their request's priority. (These are libcanard's `HIGH`, `MEDIUM` and `LOW` values.) |
 | Vendor IDs | Register in [`docs/ids.md`](ids.md). See [Vendor IDs](#vendor-ids). |
 
@@ -1046,6 +1046,8 @@ or a serial line that used to run through the WCB. Bytes from the device's TX re
   next), `window` (bytes it can take now).
 - `punderworks.serial.Configure` (service 228): `port`, `baud` (0: unchanged), `format` (8N1,
   8E1, 8O1, 8N2); answers `result` and the actual `baud`. The caller becomes the port's host.
+- `punderworks.serial.GetPortInfo` (service 229): a port's label, profile and line settings. See
+  [Serial port info](#serial-port-info-v050).
 
 ### Rules
 
@@ -1082,6 +1084,51 @@ or a serial line that used to run through the WCB. Bytes from the device's TX re
   session (seq 0 both ways) when it sends Configure, keeps at most 128 messages unacknowledged,
   and ignores a Credit for messages it hasn't sent in this session.
 - A node holds one subscription per type, so a node is a bridge or a host, not both.
+
+## Serial port info (v0.5.0)
+
+Every bridge has a label its builder chooses (`dome-front-psi`) and a device profile (what it's
+connected to). Amidala needs both: sequences target a bridge by label, and logs name the device
+instead of a node ID. The label can't go in GetNodeInfo's name, because firmware update matches
+images on that name (`com.punderworks.droidcanbridge`), so it gets its own service.
+
+`punderworks.serial.GetPortInfo` (service 229, in the serial block):
+
+```
+uint8 port
+---
+uint8 result             # RESULT_OK 0, RESULT_NO_PORT 1
+uint8 profile            # PROFILE_CUSTOM 0, ASTROPIXELS 1, PSI_PRO 2, MAESTRO 3
+uint32 baud              # in use now
+uint8 format             # in use now: Configure's FORMAT_*
+uint8 host               # the port's host; 0: none
+uint8[<=32] label        # printable ASCII; empty: none
+```
+
+- **Any node may ask, and asking changes nothing**: it doesn't make the caller the host. Amidala
+  asks when it identifies a node named `com.punderworks.droidcanbridge`, port by port until
+  `RESULT_NO_PORT`.
+- **Profiles are one shared table.** The constants live in the DSDL, so the bridge and Amidala
+  use the same numbers. Bridges store them in their settings, so a value never changes meaning; a
+  new profile takes the next number. Adding a constant doesn't change the signature. A bridge may
+  report a number this library doesn't name, and the host passes it through.
+- **Baud and format are what the UART uses now**, whether a host configured it or the bridge
+  applied its profile's defaults at boot. `UartControl` reports them (`baud()`, `format()`).
+- **Sizes.** The label is the tail array, so it has no length byte: the response is at most 41 B
+  (6 frames), the request 1 B.
+- **Priority 24**, as Configure. A read, so the host tries twice (500 ms each).
+
+### Code
+
+- Bridge: `SerialBridgePort::setInfo(profile, label)` sets what it reports; it refuses a label
+  over 32 characters or outside printable ASCII (0x20–0x7E), changing nothing. `SerialBridge`
+  subscribes to GetPortInfo in `attach()` and answers by itself; on a `BridgeNode` that's its third
+  of 12 subscriptions. `UartControl` gains `baud()` and `format()`, which every adapter must
+  implement (a source change for DroidCANBridge's STM32 adapter, not a wire change).
+- Host: `SerialHost::requestPortInfo(bridge, port, callback, ctx)` works for any bridge, linked or
+  not, with up to `SerialHost::kInfoSlots` (4) in flight. The callback gets a `SerialPortInfo`
+  (label NUL-terminated), or null on timeout or an answer that doesn't decode
+  (`stats().malformed`).
 
 ## STM32 bridge CAN bootloader (core done: #14, v0.3.0)
 
@@ -1235,6 +1282,7 @@ count breaks CapabilitiesAPI's build, so coordinate it there first.
 | Standard DroneCAN firmware update; no flashing behind a bridge | Decided |
 | Firmware update details: PunderWorks app descriptor, 2-byte image path, rollback required, CAN-updated images confirm after 10 s healthy on the bus (roll back at 60 s), others confirm as usual | Proposed (PR 6 design) |
 | Static node IDs (Amidala 10, DPS 60 + circuit) | Decided |
+| DroidCANBridge node IDs 70–99, constants in `punder_can/node_ids.h` | Decided |
 | Priorities 8 / 16 / 24 | Decided |
 | License: MIT, like libcanard and the DroneCAN DSDL | Decided |
 | Standard bit timing: 1 Mbit/s, 80 % sample point | Decided |
@@ -1245,3 +1293,4 @@ count breaks CapabilitiesAPI's build, so coordinate it there first.
 | Serial bridging: Data and Credit messages, Configure service, one host per port, credit only host to device | Proposed |
 | STM32 bridge: 32 KB CAN bootloader, single app slot with a stamped CRC-32, handoff record in RAM | Proposed |
 | CAPI exchange: service 243 in a new `punderworks.capi` block, one CAPI line per call by index, never resent | Proposed |
+| Serial port info: service 229, the builder's label and a shared profile table, answered by `SerialBridge` | Decided |

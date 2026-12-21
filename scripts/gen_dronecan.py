@@ -71,6 +71,7 @@ TYPES = [
     "punderworks.serial.Data",
     "punderworks.serial.Credit",
     "punderworks.serial.Configure",
+    "punderworks.serial.GetPortInfo",
     # Capabilities API (CAPI) lines
     "punderworks.capi.Exchange",
 ]

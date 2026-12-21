@@ -6,12 +6,16 @@
 #include <punderworks.serial.Configure.h>
 #include <punderworks.serial.Credit.h>
 #include <punderworks.serial.Data.h>
+#include <punderworks.serial.GetPortInfo.h>
 
 #include "punder_can/node.h"
 
 namespace punder_can {
 
 static_assert(serial::kMaxData == sizeof(((punderworks_serial_Data *)0)->data.data), "Data size");
+static_assert(serial::kMaxLabel == sizeof(((punderworks_serial_GetPortInfoResponse *)0)->label.data), "label size");
+static_assert(serial::kProfileMaestro == PUNDERWORKS_SERIAL_GETPORTINFO_RESPONSE_PROFILE_MAESTRO, "profiles");
+static_assert(serial::kResultNoPort == PUNDERWORKS_SERIAL_GETPORTINFO_RESPONSE_RESULT_NO_PORT, "results");
 
 // ---- SerialBridgePort
 
@@ -30,6 +34,18 @@ uint16_t SerialBridgePort::nextUartTx(uint8_t *out, uint16_t max) {
   uint16_t n = fTx.pop(out, max);
   fDrained = (uint16_t)(fDrained + n);
   return n;
+}
+
+bool SerialBridgePort::setInfo(uint8_t profile, const char *label) {
+  if (!label) label = "";
+  size_t n = 0;
+  for (; label[n]; n++) {
+    if (n >= serial::kMaxLabel || label[n] < 0x20 || label[n] > 0x7E) return false;
+  }
+  fProfile = profile;
+  memcpy(fLabel, label, n);
+  fLabel[n] = '\0';
+  return true;
 }
 
 // A new host starts a new session: both directions from seq 0, nothing left
@@ -59,10 +75,14 @@ bool SerialBridge::attach(Node &node) {
   conf.dataTypeId = PUNDERWORKS_SERIAL_CONFIGURE_ID;
   conf.signature = PUNDERWORKS_SERIAL_CONFIGURE_SIGNATURE;
   conf.handler = onConfigure;
+  Subscription info = conf;
+  info.dataTypeId = PUNDERWORKS_SERIAL_GETPORTINFO_ID;
+  info.signature = PUNDERWORKS_SERIAL_GETPORTINFO_SIGNATURE;
+  info.handler = onPortInfo;
   NodeListener l;
   l.onEvent = onNode;
   l.ctx = this;
-  return node.subscribe(data) && node.subscribe(conf) && node.listen(l);
+  return node.subscribe(data) && node.subscribe(conf) && node.subscribe(info) && node.listen(l);
 }
 
 bool SerialBridge::add(SerialBridgePort &port) {
@@ -97,6 +117,29 @@ void SerialBridge::onConfigure(void *ctx, Node &node, const CanardRxTransfer &t)
   uint8_t buf[PUNDERWORKS_SERIAL_CONFIGURE_RESPONSE_MAX_SIZE];
   uint32_t len = punderworks_serial_ConfigureResponse_encode(&res, buf);
   if (!node.respond(t, PUNDERWORKS_SERIAL_CONFIGURE_RESPONSE_SIGNATURE, buf, (uint16_t)len)) b.fStats.replyFailed++;
+}
+
+void SerialBridge::onPortInfo(void *ctx, Node &node, const CanardRxTransfer &t) {
+  SerialBridge &b = *static_cast<SerialBridge *>(ctx);
+  punderworks_serial_GetPortInfoRequest req;
+  if (punderworks_serial_GetPortInfoRequest_decode(&t, &req)) return;  // malformed: no answer
+  punderworks_serial_GetPortInfoResponse res;
+  memset(&res, 0, sizeof(res));
+  SerialBridgePort *p = b.find(req.port);
+  if (!p) {
+    res.result = serial::kResultNoPort;
+  } else {
+    res.result = serial::kResultOk;
+    res.profile = p->fProfile;
+    res.baud = p->fUart.baud();
+    res.format = p->fUart.format();
+    res.host = p->fHost;
+    res.label.len = (uint8_t)strlen(p->fLabel);
+    memcpy(res.label.data, p->fLabel, res.label.len);
+  }
+  uint8_t buf[PUNDERWORKS_SERIAL_GETPORTINFO_RESPONSE_MAX_SIZE];
+  uint32_t len = punderworks_serial_GetPortInfoResponse_encode(&res, buf);
+  if (!node.respond(t, PUNDERWORKS_SERIAL_GETPORTINFO_RESPONSE_SIGNATURE, buf, (uint16_t)len)) b.fStats.replyFailed++;
 }
 
 void SerialBridge::onData(void *ctx, Node &node, const CanardRxTransfer &t) {
