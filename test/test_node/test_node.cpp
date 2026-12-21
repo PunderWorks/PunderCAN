@@ -1046,6 +1046,14 @@ static void test_static_node_ids() {
   TEST_ASSERT_FALSE(node_ids::isBridge(100));
   TEST_ASSERT_FALSE(node_ids::isBridge(node_ids::kAmidala));
   TEST_ASSERT_FALSE(node_ids::isBridge(node_ids::kDpsBase + 2));
+  TEST_ASSERT_EQUAL_UINT8(40, node_ids::kWirelessMin);
+  TEST_ASSERT_EQUAL_UINT8(49, node_ids::kWirelessMax);
+  TEST_ASSERT_FALSE(node_ids::isWireless(39));
+  TEST_ASSERT_TRUE(node_ids::isWireless(40));
+  TEST_ASSERT_TRUE(node_ids::isWireless(49));
+  TEST_ASSERT_FALSE(node_ids::isWireless(50));
+  TEST_ASSERT_FALSE(node_ids::isWireless(node_ids::kAmidala));
+  TEST_ASSERT_FALSE(node_ids::isBridge(node_ids::kWirelessMax));
 }
 
 int main(int, char **) {

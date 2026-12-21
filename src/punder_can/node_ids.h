@@ -1,6 +1,7 @@
 // node_ids.h
 // The bus's static node IDs (docs/design.md, "The bus"), in one place so
-// every board checks against the same numbers.
+// every board checks against the same numbers. The Rust crate mirrors them
+// in rust/src/node_ids.rs.
 #pragma once
 
 #include <stdint.h>
@@ -9,12 +10,17 @@ namespace punder_can {
 namespace node_ids {
 
 constexpr uint8_t kAmidala = 10;          // Amidala's default
+// WirelessCAN gateways' block: every gateway takes an ID here, and no other
+// board may.
+constexpr uint8_t kWirelessMin = 40;
+constexpr uint8_t kWirelessMax = 49;
 constexpr uint8_t kDpsBase = 60;          // DroidPowerSense; its circuits follow (61, 62)
 // DroidCANBridge's block: every bridge takes an ID here, and no other board
 // may.
 constexpr uint8_t kBridgeMin = 70;
 constexpr uint8_t kBridgeMax = 99;
 
+constexpr bool isWireless(uint8_t id) { return id >= kWirelessMin && id <= kWirelessMax; }
 constexpr bool isBridge(uint8_t id) { return id >= kBridgeMin && id <= kBridgeMax; }
 
 }  // namespace node_ids
