@@ -1120,7 +1120,7 @@ uint8[<=32] label        # printable ASCII; empty: none
   (label NUL-terminated), or null on timeout or an answer that doesn't decode
   (`stats().malformed`).
 
-## STM32 bridge CAN bootloader (core done: #14, v0.3.0)
+## STM32 bridge CAN bootloader (core done: #14, v0.3.0; STM32 adapter done: DroidCANBridge v0.2.0)
 
 The ESP32 boards update into a spare slot and roll back. The STM32C092FC (256 KB flash in 2 KB
 pages) has room for two slots, but not a second copy of its own vector table without help,
@@ -1191,6 +1191,19 @@ bootloader's 1.5 s listening phase).
   is below the last one, so a bootloader that finished in under a second or two would look like a
   board that never restarted. A real image takes several seconds.
 - `scripts/stamp_image.py`, tested, and `scripts/count_descriptors.py` taught to report the stamp.
+
+### The STM32 adapter (DroidCANBridge PR #16, v0.2.0, 2026-12-21, on PunderCAN v0.5.1)
+
+DroidCANBridge built the bootloader on this core: the flash sink, the handoff RAM, the linker
+scripts, the reset and `stamp_image.py` in its build. Not yet tested on hardware.
+
+- The bootloader reports the board's name with software version 0.0, so `Updater` never takes it
+  for an app. When the app fails its check, it reports `MODE_MAINTENANCE` and `HEALTH_WARNING`.
+- If an update fails before anything is erased, it resets back into the old app after
+  `Updatee::kWarningMs`.
+- The handoff record is the top 256 B of RAM (`0x20007700`), kept out of both images with
+  `maximum_ram_size`.
+- Size on the STM32C092: 26,224 B of the 32 KB slot, with STM32duino (UART and TIM HAL disabled).
 
 ## CAPI exchange (done: #18, v0.4.0)
 
@@ -1357,7 +1370,7 @@ DPS's `dps-core` moved here as the `pundercan` crate in `rust/`.
 | Safety stop: a 10 Hz motion permit from the controller (priority 0, per-group stop bits, timeout from Amidala, default 500 ms); only the configured controller counts | Proposed |
 | Text commands: service 232, the board's own command strings, never resent, result and optional reply | Proposed |
 | Serial bridging: Data and Credit messages, Configure service, one host per port, credit only host to device | Proposed |
-| STM32 bridge: 32 KB CAN bootloader, single app slot with a stamped CRC-32, handoff record in RAM | Proposed |
+| STM32 bridge: 32 KB CAN bootloader, single app slot with a stamped CRC-32, handoff record in RAM (core v0.3.0; STM32 adapter in DroidCANBridge v0.2.0) | Decided |
 | CAPI exchange: service 243 in a new `punderworks.capi` block, one CAPI line per call by index, never resent | Proposed |
 | Wireless link status: message 20700 with up to 6 nested peers, 1 Hz, priority 24 | Decided |
 | Sizes the board picks (v0.8.0): StaticNode's `MaxPins`, `StaticSerialHost<MaxLinks, InfoSlots>`; `AmidalaNode` tracks a full bus (48 rows, 32 pins, 64 pending calls, 8 KB pool) in PSRAM | Decided |
