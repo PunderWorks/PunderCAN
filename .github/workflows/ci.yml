@@ -218,12 +218,29 @@ jobs:
           cargo build --locked --release --target riscv32imac-unknown-none-elf
           cargo build --locked --release --target riscv32imc-unknown-none-elf
 
+  # ── Changelog ─────────────────────────────────────────────────────────────
+  # CHANGELOG.md must have a dated entry for the version in library.json, so a
+  # version bump can't land without its release notes. See "Releases" in
+  # AGENTS.md. (The dsdl job's `unittest discover` runs the script's tests too.)
+  changelog:
+    name: Changelog
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Test the changelog script
+        run: python3 -m unittest scripts/tests/test_changelog.py -v
+      - name: Check CHANGELOG.md has an entry for this version
+        run: python3 scripts/changelog.py check
+
   # ── The only required check on main ───────────────────────────────────────
   # Add every new job to `needs`, or it won't block merges.
   ci-result:
     name: CI Result
     if: always()
-    needs: [test, dsdl, esp32, size, rust]
+    needs: [test, dsdl, esp32, size, rust, changelog]
     runs-on: ubuntu-latest
 
     steps:

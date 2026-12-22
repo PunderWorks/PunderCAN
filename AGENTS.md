@@ -109,6 +109,35 @@ passes only if every other job succeeded or was skipped. Add any new job to its 
 that job won't block merges. Pin PlatformIO platforms by exact release URL: unpinned platforms
 share one cache slot on Jessica's machine.
 
+## Releases
+
+**Every release has an entry in `CHANGELOG.md`, and that entry is its release notes**: the tag's
+message and the GitHub release page carry it. One tag covers the C++ library and the Rust crate.
+Lead each entry with a "Compatibility" section: whether boards on the previous version still talk
+to this one (any changed signature, and which boards must move together), and any source change a
+board must make to bump. Then Added, Changed, Fixed, with PR numbers.
+
+CI's `changelog` job fails a PR if `library.json` names a version with no dated entry
+(`python3 scripts/changelog.py check`). So a version bump brings its entry in the same PR. There's
+no `## Unreleased` section (the check refuses one): the changelog only lists what shipped.
+Whoever bumps the version writes the entry from the PRs since the last release
+(`git log --oneline vX.Y.Z..HEAD`).
+
+To cut a release:
+1. Open a PR that bumps `library.json` and `rust/Cargo.toml` (then `cargo update -p pundercan
+   --offline` in `rust/` for `Cargo.lock`), the README's tag pins and roadmap, and adds the
+   entry, newest first, as `## [X.Y.Z](https://github.com/PunderWorks/PunderCAN/releases/tag/vX.Y.Z) - YYYY-MM-DD`.
+2. Once it lands, tag that commit with the entry as the message, push the tag, and publish the
+   release from it:
+   ```
+   git tag -a vX.Y.Z -m "vX.Y.Z: <one line>" -m "$(python3 scripts/changelog.py notes X.Y.Z)"
+   git push thePunderWoman vX.Y.Z
+   gh release create vX.Y.Z --verify-tag --title vX.Y.Z --notes-file <(python3 scripts/changelog.py notes X.Y.Z)
+   ```
+3. Tell the board sessions that pin PunderCAN to bump (see "Other repos").
+4. Fix a typo in a published release's notes in `CHANGELOG.md` too
+   (`gh release edit vX.Y.Z --notes-file ...`), so the file and the release page agree.
+
 ## Git workflow
 
 **All changes go through pull requests — never push directly to `main`.** History is linear:
