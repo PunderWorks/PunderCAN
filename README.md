@@ -47,7 +47,7 @@ work lands as separate PRs:
 | Protocol | DroneCAN (UAVCAN v0) over libcanard |
 | Physical | Classic CAN 2.0B, 29-bit IDs, 1 Mbit/s, no CAN FD |
 | Sample point | 80 %. Per-MCU settings are in [docs/design.md](docs/design.md#bit-timing). |
-| Node IDs | Static for now: Amidala 10, WirelessCAN 40–49, DroidPowerSense 60 + circuit, DroidCANBridge 70–99 |
+| Node IDs | Static for now: Amidala 10, WirelessCAN 40–49, Vocalizer CAN 50, DroidPowerSense 60 + circuit, DroidCANBridge 70–99 |
 | Vendor IDs | Assigned in [docs/ids.md](docs/ids.md) |
 
 ## Users

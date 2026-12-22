@@ -14,6 +14,9 @@ constexpr uint8_t kAmidala = 10;          // Amidala's default
 // board may.
 constexpr uint8_t kWirelessMin = 40;
 constexpr uint8_t kWirelessMax = 49;
+// Vocalizer CAN (the HCR vocalizer's own CAN node): one ID, no other board
+// may take it.
+constexpr uint8_t kVocalizer = 50;
 constexpr uint8_t kDpsBase = 60;          // DroidPowerSense; its circuits follow (61, 62)
 // DroidCANBridge's block: every bridge takes an ID here, and no other board
 // may.
