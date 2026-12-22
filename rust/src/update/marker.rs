@@ -78,6 +78,18 @@ mod tests {
         assert_eq!(Marker::decode(&sector), Some(M));
     }
 
+    /// The bytes the C++ `UpdateMarker` writes for the same marker (test/test_esp_image).
+    #[test]
+    fn matches_the_cpp_bytes() {
+        assert_eq!(
+            M.encode(),
+            [
+                0x44, 0x50, 0x55, 0x4D, 0x00, 0x00, 0x20, 0x00, 0x0A, 0x00, 0x00, 0x00, 0xCA, 0xDB,
+                0xFF, 0x28
+            ]
+        );
+    }
+
     #[test]
     fn erased_or_short_is_none() {
         assert_eq!(Marker::decode(&[0xFF; SIZE]), None);

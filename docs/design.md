@@ -1399,6 +1399,25 @@ sends the response.
 - `opcode` / `paramOpcode` says whether ExecuteOpcode asks to save or erase. Both are flash work
   the board does, and `execute_opcode_response` / `executeOpcodeResponse` builds the answer.
 
+## ESP image check
+
+A board whose firmware stack has no `esp_ota_end` (esp-bootloader-esp-idf, the Rust boards) checks
+a received ESP image itself before selecting its slot, as ESP-IDF's `esp_image_verify` would: the
+header (magic `0xE9`, 1–16 segments, the chip ID, `hash_appended`), the segment layout, the XOR
+checksum (`0xEF` XORed with every byte of segment data) and the appended SHA-256. The image
+streams in, so the check is fed piece by piece and holds no copy. It fails on another chip's
+image, an image larger than the slot, a short image, or bytes after the end.
+
+Both libraries have it: Rust's `update::image::ImageCheck` and C++'s `EspImageCheck`
+(`esp_image.h`, with a portable `Sha256` in `sha256.h`, since the core can't use a platform
+library). `test/fixtures/esp_image.hex` is a golden 1,120-byte ESP32-C5 image that both tests
+accept and reject with a bit flipped.
+
+The update marker that goes with it (see "Rollback") is in both too: Rust's `update::marker` and
+C++'s `UpdateMarker` (`update_marker.h`). Both write 16 bytes: `DPUM`, the slot address, the
+source node, three zero bytes and a CRC-32. Each test checks the same golden bytes. The ESP-IDF
+boards keep using `esp32/esp32_ota.h`'s own marker.
+
 ## C++ and Rust parity
 
 From 2026-12-21 (Jessica), everything added to one library is added to the other in the same PR,
@@ -1430,8 +1449,8 @@ Rust features missing from C++:
 
 - ~~`param`: GetSet and ExecuteOpcode served from a board's `ParamTable`~~. C++ has it now as
   `param_server.h` (see "Parameters" below).
-- `update::image`: the ESP image check (C++ boards rely on ESP-IDF's OTA check).
-- `update::marker`: the update marker (`DPUM`) for a board without ESP-IDF's OTA rollback.
+- ~~`update::image`: the ESP image check~~. C++ has it now as `esp_image.h` (see "ESP image check").
+- ~~`update::marker`: the update marker (`DPUM`)~~. C++ has it now as `update_marker.h`.
 
 ## Decisions log
 
