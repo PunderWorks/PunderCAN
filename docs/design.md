@@ -1297,6 +1297,15 @@ The adapter `static_assert`s `capi::kMaxRequest` (63), `capi::kMaxReply` (179) a
 `CapiExchangeClient::kSlots` (8). The two sizes are fixed by the type anyway; changing the slot
 count breaks CapabilitiesAPI's build, so coordinate it there first.
 
+### Rust (v0.9.0)
+
+The `pundercan` crate has the type in `dronecan::types::punderworks::capi`: `Exchange`, with
+`ExchangeRequest` (`index`, `line: Bytes<63>`) and `ExchangeResponse` (`more`, `line:
+Bytes<179>`), encode and decode only. Its signature is checked against the DSDL like the other
+types. There is no Rust server helper like `CapiExchangeServer`: a Rust board decodes the request
+in its own receive path, calls CapabilitiesAPI's Rust `Board::answer_exchange`, and sends the
+response, which can be 26 frames. DroidPowerSense asked for it; WirelessCAN may use it too.
+
 ## Wireless link status (v0.7.0)
 
 WirelessCAN gateways join wired CAN segments over ESP-NOW (one gateway per segment, all in radio
@@ -1394,6 +1403,7 @@ DPS's `dps-core` moved here as the `pundercan` crate in `rust/`.
 | CAPI exchange: service 243 in a new `punderworks.capi` block, one CAPI line per call by index, never resent | Proposed |
 | Wireless link status: message 20700 with up to 6 nested peers, 1 Hz, priority 24 | Decided |
 | NodeStatus decoded from its frame, never through libcanard, so it holds no pool (v0.8.1) | Decided |
+| `punderworks.capi.Exchange` in the Rust crate, type only, no server helper (v0.9.0) | Decided |
 | GetNodeInfo asks wait an ID-based delay (25 ms steps, up to 1575 ms); requests to us answered from the frame, without libcanard (v0.8.2) | Decided |
 | Sizes the board picks (v0.8.0): StaticNode's `MaxPins`, `StaticSerialHost<MaxLinks, InfoSlots>`; `AmidalaNode` tracks a full bus (48 rows, 32 pins, 64 pending calls, 8 KB pool) in PSRAM | Decided |
 | Serial port info: service 229, the builder's label and a shared profile table, answered by `SerialBridge` | Decided |

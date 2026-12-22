@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use pundercan::dronecan::crc::Crc64We;
 use pundercan::dronecan::types::punderworks::power as punderworks;
-use pundercan::dronecan::types::punderworks::wireless;
+use pundercan::dronecan::types::punderworks::{capi, wireless};
 use pundercan::dronecan::types::{Message, Service, file, power, protocol};
 
 struct Dsdl {
@@ -278,6 +278,7 @@ fn vendor_signatures_match_their_dsdl() {
             punderworks::BoardStatus::SIGNATURE,
         ),
         ("punderworks.power.Command", punderworks::Command::SIGNATURE),
+        ("punderworks.capi.Exchange", capi::Exchange::SIGNATURE),
         (
             "punderworks.power.GetBatteryPreset",
             punderworks::GetBatteryPreset::SIGNATURE,
@@ -377,6 +378,7 @@ fn names_ids_and_signatures_agree() {
         s::<punderworks::Command>(),
         s::<punderworks::GetBatteryPreset>(),
         m::<wireless::LinkStatus>(),
+        s::<capi::Exchange>(),
     ] {
         check(name, id, signature);
     }
