@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 
 use pundercan::dronecan::crc::Crc64We;
 use pundercan::dronecan::types::punderworks::power as punderworks;
-use pundercan::dronecan::types::punderworks::{capi, wireless};
+use pundercan::dronecan::types::punderworks::{
+    audio, capi, command, protocol as pw_protocol, serial, wireless,
+};
 use pundercan::dronecan::types::{Message, Service, file, power, protocol};
 
 struct Dsdl {
@@ -279,6 +281,21 @@ fn vendor_signatures_match_their_dsdl() {
         ),
         ("punderworks.power.Command", punderworks::Command::SIGNATURE),
         ("punderworks.capi.Exchange", capi::Exchange::SIGNATURE),
+        ("punderworks.serial.Data", serial::Data::SIGNATURE),
+        ("punderworks.serial.Credit", serial::Credit::SIGNATURE),
+        ("punderworks.serial.Configure", serial::Configure::SIGNATURE),
+        (
+            "punderworks.serial.GetPortInfo",
+            serial::GetPortInfo::SIGNATURE,
+        ),
+        (
+            "punderworks.protocol.Safety",
+            pw_protocol::Safety::SIGNATURE,
+        ),
+        ("punderworks.command.Text", command::Text::SIGNATURE),
+        ("punderworks.audio.Status", audio::Status::SIGNATURE),
+        ("punderworks.audio.Play", audio::Play::SIGNATURE),
+        ("punderworks.audio.Control", audio::Control::SIGNATURE),
         (
             "punderworks.power.GetBatteryPreset",
             punderworks::GetBatteryPreset::SIGNATURE,
@@ -379,6 +396,15 @@ fn names_ids_and_signatures_agree() {
         s::<punderworks::GetBatteryPreset>(),
         m::<wireless::LinkStatus>(),
         s::<capi::Exchange>(),
+        m::<serial::Data>(),
+        m::<serial::Credit>(),
+        s::<serial::Configure>(),
+        s::<serial::GetPortInfo>(),
+        m::<pw_protocol::Safety>(),
+        s::<command::Text>(),
+        m::<audio::Status>(),
+        s::<audio::Play>(),
+        s::<audio::Control>(),
     ] {
         check(name, id, signature);
     }
