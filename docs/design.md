@@ -565,6 +565,24 @@ It differs only where Rust and no heap call for it:
   all. `queue_stats()` is `poolStats()` for it, and `Stats::rx_out_of_memory` counts transfers
   the reassembler had no slot or room for.
 
+### The service helpers in Rust
+
+`safety`, `text_command`, `capi_exchange` and `bus_monitor` in the crate are the C++
+`SafetyPublisher`/`SafetyMonitor`, `TextCommandServer`/`TextCommandSender`,
+`CapiExchangeServer`/`CapiExchangeClient` and `BusMonitor`/`canardFrameFrom`, with the same
+constants, rules and stats. They send through the `Transport` trait, which `Node::on_bus(&mut
+bus)` gives, and, like the node, they return results where C++ calls back:
+
+- A server's `take(&transfer)` copies the request out of the received transfer (`None` for any
+  other transfer). The board runs its dispatcher, then calls `answer(link, &request, ...)` once
+  the transfer is no longer borrowed.
+- A client's `send` returns the call's handle. The node's `Received::Response` goes to its
+  `on_response(handle, &transfer)` and `Event::CallEnded` to `on_ended(handle, status)`. Each
+  returns `None` or `false` for a call that isn't its own.
+- `SafetyMonitor::on_transfer` and `tick` return the `SafetyChange` the C++ listener gets.
+
+`rust/tests/helpers_on_nodes.rs` runs them between two nodes.
+
 ## ESP32 TWAI adapter (PR 4)
 
 Implemented. Two parts, so the logic is tested natively and the adapter stays thin:
@@ -1341,9 +1359,10 @@ count breaks CapabilitiesAPI's build, so coordinate it there first.
 The `pundercan` crate has the type in `dronecan::types::punderworks::capi`: `Exchange`, with
 `ExchangeRequest` (`index`, `line: Bytes<63>`) and `ExchangeResponse` (`more`, `line:
 Bytes<179>`), encode and decode only. Its signature is checked against the DSDL like the other
-types. There is no Rust server helper like `CapiExchangeServer`: a Rust board decodes the request
-in its own receive path, calls CapabilitiesAPI's Rust `Board::answer_exchange`, and sends the
-response, which can be 26 frames. DroidPowerSense asked for it; WirelessCAN may use it too.
+types. DroidPowerSense asked for it; WirelessCAN may use it too. Since v0.11.0 the crate also has
+the helpers, `capi_exchange::CapiExchangeServer` and `CapiExchangeClient` (see "The service
+helpers in Rust"): a Rust board takes the request, calls CapabilitiesAPI's Rust
+`Board::answer_exchange`, and answers with the line, which can be 26 frames.
 
 ## Wireless link status (v0.7.0)
 
@@ -1480,7 +1499,8 @@ C++ features missing from Rust:
   subscriptions and listeners~~. Rust has it now in `dronecan::node_core` (see "The node core in
   Rust").
 - Serial bridging: `SerialBridge`/`SerialBridgePort` and `SerialHost`/`SerialLink`.
-- `SafetyStop`, `TextCommandServer`/`Client`, `CapiExchangeServer`/`Client`, `BusMonitor`.
+- ~~`SafetyStop`, `TextCommandServer`/`Client`, `CapiExchangeServer`/`Client`, `BusMonitor`~~.
+  Rust has them now (see "The service helpers in Rust").
 - The firmware-update server side: `Updater` and `FileServer` (Amidala serves images).
 - ~~The STM32 bootloader core: `HandoffRecord`, `imageStamped()`/`imageCrcOk()`, `bootDecision()`,
   `HandoffSink`, `Updatee::startFrom()`~~. Rust has it now in `update::bootloader` and `Update`
