@@ -97,6 +97,28 @@ impl AppDescriptor {
         }
     }
 
+    /// Its 80 bytes, as the C++ struct lays them out (little-endian words).
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut b = [0u8; Self::SIZE];
+        b[..8].copy_from_slice(&self.magic);
+        b[8..16].copy_from_slice(&[
+            self.layout,
+            self.hw_major,
+            self.hw_minor_min,
+            self.hw_minor_max,
+            self.sw_major,
+            self.sw_minor,
+            self.sw_patch,
+            self.reserved0,
+        ]);
+        b[16..20].copy_from_slice(&self.vcs_commit.to_le_bytes());
+        for (i, w) in self.reserved.iter().enumerate() {
+            b[20 + 4 * i..24 + 4 * i].copy_from_slice(&w.to_le_bytes());
+        }
+        b[32..].copy_from_slice(&self.board);
+        b
+    }
+
     /// Reads one from its 80 bytes; `None` unless [`Self::is_valid`].
     pub fn parse(bytes: &[u8; Self::SIZE]) -> Option<Self> {
         let u32_at =
@@ -243,6 +265,14 @@ mod tests {
 
     fn bytes(d: &AppDescriptor) -> [u8; 80] {
         super::super::testing::descriptor_bytes(d)
+    }
+
+    #[test]
+    fn to_bytes_is_the_struct_layout() {
+        let mut d = DPS;
+        d.reserved = [1, 0x0203_0405, 0x5354_4D50];
+        assert_eq!(d.to_bytes(), bytes(&d));
+        assert_eq!(AppDescriptor::parse(&d.to_bytes()), Some(d));
     }
 
     #[test]
