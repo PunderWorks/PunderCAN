@@ -322,6 +322,31 @@ mod tests {
         assert_eq!(c.finish(), Err(ImageError::TooLarge));
     }
 
+    /// The golden image the C++ test checks too (`../test/fixtures/esp_image.hex`): built by the
+    /// same recipe as [`sample`], accepted whole, refused with a bit flipped.
+    #[test]
+    fn golden_fixture_matches_both_languages() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../test/fixtures/esp_image.hex"
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        let hex: String = text
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .flat_map(|l| l.trim().chars())
+            .collect();
+        let mut img: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        assert_eq!(img.len(), 1120);
+        assert_eq!(img, sample());
+        assert_eq!(check(&img, 100), Ok(1120));
+        img[500] ^= 0x10;
+        assert!(check(&img, 100).is_err());
+    }
+
     /// Checks a real image from `espflash save-image`, when one is given:
     /// `ESP_IMAGE=path/to/app.bin cargo test real_image -- --ignored`.
     #[test]
