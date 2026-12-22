@@ -53,6 +53,16 @@ pub trait Transport {
     ) -> bool;
     /// As [`Node::call`].
     fn call(&mut self, spec: &CallSpec, payload: &[u8]) -> Option<CallHandle>;
+    /// As [`Node::cancel`].
+    fn cancel(&mut self, handle: CallHandle);
+    /// As [`Node::node_id`].
+    fn node_id(&self) -> u8;
+    /// As [`Node::queue_free`]: frames the transmit queue has room for.
+    fn queue_free(&self) -> usize;
+    /// As [`Node::pin`].
+    fn pin(&mut self, id: u8) -> bool;
+    /// As [`Node::unpin`].
+    fn unpin(&mut self, id: u8);
 }
 
 /// A node and its bus, borrowed together ([`Node::on_bus`]).
@@ -1407,5 +1417,25 @@ impl<
 
     fn call(&mut self, spec: &CallSpec, payload: &[u8]) -> Option<CallHandle> {
         self.node.call(spec, payload, self.bus)
+    }
+
+    fn cancel(&mut self, handle: CallHandle) {
+        self.node.cancel(handle);
+    }
+
+    fn node_id(&self) -> u8 {
+        self.node.node_id()
+    }
+
+    fn queue_free(&self) -> usize {
+        self.node.queue_free()
+    }
+
+    fn pin(&mut self, id: u8) -> bool {
+        self.node.pin(id)
+    }
+
+    fn unpin(&mut self, id: u8) {
+        self.node.unpin(id);
     }
 }

@@ -13,12 +13,14 @@
 //!
 //! - [`safety`], [`text_command`], [`capi_exchange`]: the PunderWorks service helpers over the
 //!   node; [`bus_monitor`]: the portable half of a CAN adapter.
+//! - [`serial_bridge`] and [`serial_link`]: serial bridging, the bridge's and the host's sides.
 //!
 //! The vendor definitions are in `../dsdl/punderworks/`.
 
 pub mod bit_timing;
 pub mod bits;
 pub mod bus_monitor;
+pub mod byte_ring;
 pub mod capi_exchange;
 pub mod client;
 pub mod crc;
@@ -31,6 +33,8 @@ pub mod node_core;
 pub mod param;
 pub mod rx;
 pub mod safety;
+pub mod serial_bridge;
+pub mod serial_link;
 pub mod text_command;
 pub mod transfer_ids;
 pub mod tx;

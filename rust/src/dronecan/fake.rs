@@ -30,7 +30,25 @@ pub struct FakeTransport {
     pub broadcasts: Vec<Broadcast>,
     pub responses: Vec<Response>,
     pub calls: Vec<(CallSpec, Vec<u8>)>,
+    pub cancelled: Vec<CallHandle>,
     pub next_handle: CallHandle,
+    pub node_id: u8,
+    /// Frames of room in the queue; `None`: plenty.
+    pub queue_free: Option<usize>,
+    pub pins: Vec<u8>,
+    /// How many pins it holds.
+    pub max_pins: usize,
+}
+
+impl FakeTransport {
+    /// Node 61, room for 4 pins.
+    pub fn new() -> Self {
+        Self {
+            node_id: 61,
+            max_pins: 4,
+            ..Default::default()
+        }
+    }
 }
 
 impl Transport for FakeTransport {
@@ -85,5 +103,32 @@ impl Transport for FakeTransport {
         self.calls.push((*spec, payload.to_vec()));
         self.next_handle += 1;
         Some(self.next_handle)
+    }
+
+    fn cancel(&mut self, handle: CallHandle) {
+        self.cancelled.push(handle);
+    }
+
+    fn node_id(&self) -> u8 {
+        self.node_id
+    }
+
+    fn queue_free(&self) -> usize {
+        self.queue_free.unwrap_or(1000)
+    }
+
+    fn pin(&mut self, id: u8) -> bool {
+        if self.pins.contains(&id) {
+            return true;
+        }
+        if self.pins.len() >= self.max_pins {
+            return false;
+        }
+        self.pins.push(id);
+        true
+    }
+
+    fn unpin(&mut self, id: u8) {
+        self.pins.retain(|p| *p != id);
     }
 }

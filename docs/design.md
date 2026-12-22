@@ -1137,6 +1137,25 @@ or a serial line that used to run through the WCB. Bytes from the device's TX re
   and ignores a Credit for messages it hasn't sent in this session.
 - A node holds one subscription per type, so a node is a bridge or a host, not both.
 
+### Rust
+
+`serial_bridge::SerialBridge` and `serial_link::SerialHost` in the crate follow the same rules:
+sessions, seq numbers, credit (a window, sent on change, at a quarter drained and every second),
+batching by size and `QUIET_MS`, the queue reserve, pins, and forgetting a host or bridge that
+goes offline or restarts. `rust/tests/serial.rs` runs them between real nodes and follows
+`test/test_serial`. The differences come from Rust and no heap:
+
+- The bridge holds its ports, `SerialBridge<PORTS, RX, TX>`, and addresses them by port number
+  (`on_uart_rx(port, ...)`, `next_uart_tx(port, ...)`, `set_info(port, ...)`). The board's UARTs
+  are one `Uarts` implementation, keyed by port, in place of a `UartControl` per port.
+- The host holds its links, `SerialHost<LINKS, TX, INFO>`, and a `LinkId` names each one.
+  Received bytes come back as `HostEvent::Data`, and the Configure and GetPortInfo answers as
+  `HostEvent::Configured` and `HostEvent::PortInfo`, through `on_transfer`, `on_response` and
+  `on_ended`, as for the other helpers. Node events go to each side's `on_event`.
+- `QUEUE_RESERVE` (8 frames of the transmit queue) is `serial::kPoolReserve`.
+- `remove` cancels a waiting Configure. The node's `CallEnded` event for it, handed to
+  `on_ended`, comes back as `Configured` with `Cancelled`.
+
 ## Serial port info (v0.5.0)
 
 Every bridge has a label its builder chooses (`dome-front-psi`) and a device profile (what it's
@@ -1498,7 +1517,8 @@ C++ features missing from Rust:
 - ~~Node core: the node table with discovery and pins, the `Client` (pending calls with timeouts),
   subscriptions and listeners~~. Rust has it now in `dronecan::node_core` (see "The node core in
   Rust").
-- Serial bridging: `SerialBridge`/`SerialBridgePort` and `SerialHost`/`SerialLink`.
+- ~~Serial bridging: `SerialBridge`/`SerialBridgePort` and `SerialHost`/`SerialLink`~~. Rust has
+  them now (see "Serial bridging", "Rust").
 - ~~`SafetyStop`, `TextCommandServer`/`Client`, `CapiExchangeServer`/`Client`, `BusMonitor`~~.
   Rust has them now (see "The service helpers in Rust").
 - The firmware-update server side: `Updater` and `FileServer` (Amidala serves images).
