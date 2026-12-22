@@ -63,6 +63,8 @@ pub trait Transport {
     fn pin(&mut self, id: u8) -> bool;
     /// As [`Node::unpin`].
     fn unpin(&mut self, id: u8);
+    /// A copy of node `id`'s row in the table ([`Node::find`]).
+    fn node_info(&self, id: u8) -> Option<NodeInfo>;
 }
 
 /// A node and its bus, borrowed together ([`Node::on_bus`]).
@@ -1437,5 +1439,9 @@ impl<
 
     fn unpin(&mut self, id: u8) {
         self.node.unpin(id);
+    }
+
+    fn node_info(&self, id: u8) -> Option<NodeInfo> {
+        self.node.find(id).copied()
     }
 }

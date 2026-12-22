@@ -16,9 +16,11 @@
 pub mod bootloader;
 pub mod confirm;
 pub mod descriptor;
+pub mod file_server;
 pub mod image;
 pub mod marker;
 pub mod transfer;
+pub mod updater;
 
 #[cfg(test)]
 mod testing;

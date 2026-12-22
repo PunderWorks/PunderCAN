@@ -90,6 +90,8 @@ struct Rig {
   int handledRestarts = 0;
   uint32_t bootAtMs = 0;
   uint32_t bootDelayMs = 500;
+  // A second Updatee ticked with the rest: a bootloader, for the handoff test.
+  Updatee *bootloader = nullptr;
 
   explicit Rig(std::vector<uint8_t> img = imageWith(&kNew, 3000)) {
     image.bytes = img;
@@ -109,6 +111,7 @@ struct Rig {
     for (uint32_t t = now + 10; t <= to; t += 10) {
       bus.step(t);
       updatee.tick(t);
+      if (bootloader) bootloader->tick(t);
       updater.tick(t);
       if (sink.restarts > handledRestarts && restartsAtAll) {
         handledRestarts = sink.restarts;
@@ -329,6 +332,53 @@ static void test_no_answer_to_get_node_info_after_the_restart() {
   TEST_ASSERT_EQUAL(UResult::kNotBack, r.updater.result());
 }
 
+// The STM32 flow (docs/design.md, "STM32 bridge CAN bootloader"): the
+// application accepts, restarts into its bootloader before reading anything,
+// and the bootloader reads the image.
+static void test_a_restart_before_the_first_read_is_a_handoff() {
+  Rig r;
+  SmallNode boot;
+  MemSink bootSink;
+  Updatee bootUpdatee;
+  TEST_ASSERT_TRUE(bootUpdatee.attach(boot, bootSink));
+  CanBus *pc = r.bus.attach(boot);
+  // The application never reads: its file.Read requests are lost.
+  r.bus.setDrop(
+      [](void *, const CanardCANFrame &f, int from, int) {
+        bool service = f.id & (1u << 7);
+        uint8_t typeId = (uint8_t)(f.id >> 16);
+        return from == 1 && service && typeId == 48;
+      },
+      nullptr);
+  r.start();
+  r.runFor(50);
+  TEST_ASSERT_EQUAL(UState::kTransferring, r.updater.state());
+  TEST_ASSERT_FALSE(r.updater.handedOff());
+  r.body.stop();
+  r.runFor(300);
+  // The bootloader comes up in SOFTWARE_UPDATE and reads from Amidala.
+  boot.setIdentity(identityFrom(kOld, 2));
+  boot.setMode(UAVCAN_PROTOCOL_NODESTATUS_MODE_SOFTWARE_UPDATE);
+  boot.start(61, pc, r.now);
+  r.bootloader = &bootUpdatee;
+  // Up long enough that the application's first uptime after it is lower.
+  r.runFor(3000);
+  TEST_ASSERT_TRUE(r.updater.handedOff());
+  TEST_ASSERT_TRUE(bootUpdatee.startFrom(10, (const uint8_t *)"f3", 2));
+  while (bootSink.restarts == 0 && r.now < kT0 + 30000) r.runFor(10);
+  TEST_ASSERT_EQUAL(1, bootSink.restarts);
+  TEST_ASSERT_TRUE(r.updater.handedOff());
+  TEST_ASSERT_EQUAL(UState::kRestarting, r.updater.state());  // the last read seen
+  TEST_ASSERT_EQUAL_MEMORY(r.image.bytes.data(), bootSink.data.data(), 3000);
+  // It starts the new application.
+  boot.stop();
+  r.bootsInto = &kNew;
+  r.bootAtMs = r.now + 500;
+  r.runFor(5000);
+  TEST_ASSERT_EQUAL(UState::kSettling, r.updater.state());
+  TEST_ASSERT_EQUAL_UINT32(3000, r.updater.sent());
+}
+
 static void test_fits() {
   NodeInfo n;
   n.info = NodeInfo::Info::kKnown;
@@ -374,6 +424,7 @@ int main() {
   RUN_TEST(test_a_rollback_while_settling);
   RUN_TEST(test_a_plain_restart_while_settling_keeps_the_deadline);
   RUN_TEST(test_no_answer_to_get_node_info_after_the_restart);
+  RUN_TEST(test_a_restart_before_the_first_read_is_a_handoff);
   RUN_TEST(test_fits);
   RUN_TEST(test_names);
   return UNITY_END();

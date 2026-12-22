@@ -985,6 +985,23 @@ Only Amidala serves images; the STM32 bridge never does.
    - `busy()` stays true until the update is done, settling included: Amidala blocks its own OTA
      and restart while it is. It uses one of the node's listener slots.
 
+### Rust
+
+`update::file_server::FileServer` and `update::updater::Updater` in the crate follow the same
+rules: the answers and stats above, `start()`'s refusals, the timeouts, the handoff to a
+bootloader, verification and settling. `rust/tests/updater.rs` runs them against a scripted board
+and follows `test/test_updater`, and `file_server.rs`'s unit tests follow `test/test_file_server`.
+The differences come from Rust and no heap:
+
+- `FileServer` holds no image. `set_serving(true)` is `setImage(&image)`; the image is handed to
+  each `answer(link, &request, Some(&mut image))` after `take(&transfer)` copies the request out.
+  `ImageSource::read` returns `Option<usize>`, `None` on error.
+- `Updater` takes the server in each call (`start`, `on_response`, `on_ended`, `on_event`,
+  `tick`), in place of holding it, and gets node events and ended calls from the node's event
+  queue like the other helpers. `read_descriptor` and `fits` are free functions.
+- `Transport::node_info(id)` reads the node table for it, so a test or a board can drive it
+  through `Node::on_bus`.
+
 ## Safety stop (done: #11, v0.3.0)
 
 Boards that move things (the body controller's doors and arms, a dome or periscope board, any
@@ -1521,7 +1538,8 @@ C++ features missing from Rust:
   them now (see "Serial bridging", "Rust").
 - ~~`SafetyStop`, `TextCommandServer`/`Client`, `CapiExchangeServer`/`Client`, `BusMonitor`~~.
   Rust has them now (see "The service helpers in Rust").
-- The firmware-update server side: `Updater` and `FileServer` (Amidala serves images).
+- ~~The firmware-update server side: `Updater` and `FileServer` (Amidala serves images)~~. Rust
+  has them now (see "Firmware update", "Rust").
 - ~~The STM32 bootloader core: `HandoffRecord`, `imageStamped()`/`imageCrcOk()`, `bootDecision()`,
   `HandoffSink`, `Updatee::startFrom()`~~. Rust has it now in `update::bootloader` and `Update`
   (see "The bootloader core in Rust").

@@ -2,7 +2,7 @@
 
 use super::client::{CallHandle, CallSpec};
 use super::frame::Header;
-use super::node_core::Transport;
+use super::node_core::{NodeInfo, Transport};
 use super::tx::TransferId;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,7 @@ pub struct FakeTransport {
     pub pins: Vec<u8>,
     /// How many pins it holds.
     pub max_pins: usize,
+    pub nodes: Vec<NodeInfo>,
 }
 
 impl FakeTransport {
@@ -130,5 +131,9 @@ impl Transport for FakeTransport {
 
     fn unpin(&mut self, id: u8) {
         self.pins.retain(|p| *p != id);
+    }
+
+    fn node_info(&self, id: u8) -> Option<NodeInfo> {
+        self.nodes.iter().find(|n| n.id == id).copied()
     }
 }
