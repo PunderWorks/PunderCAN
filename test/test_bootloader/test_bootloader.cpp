@@ -186,6 +186,19 @@ static void test_handoff_record_rejects_noise() {
   TEST_ASSERT_EQUAL_UINT8(HandoffRecord::kMaxPath, r.pathLen);
 }
 
+// The Rust crate's update::bootloader writes the same bytes for the same
+// record (handoff_record_matches_cpp_bytes checks this CRC).
+static void test_handoff_record_matches_rust() {
+  uint8_t ram[sizeof(HandoffRecord)];
+  memset(ram, 0xAA, sizeof(ram));
+  HandoffRecord::write(ram, 10, (const uint8_t *)"f3", 2);
+  const uint8_t head[10] = {0x48, 0x44, 0x4F, 0x46, 10, 2, 0, 0, 'f', '3'};
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(head, ram, 10);
+  for (size_t i = 10; i < offsetof(HandoffRecord, crc); i++) TEST_ASSERT_EQUAL_HEX8(0, ram[i]);
+  const uint8_t crc[4] = {0xCC, 0xE5, 0x8E, 0x3F};  // 0x3F8EE5CC, little-endian
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(crc, ram + offsetof(HandoffRecord, crc), 4);
+}
+
 namespace {
 struct Resets {
   int count = 0;
@@ -427,6 +440,7 @@ int main(int, char **) {
   RUN_TEST(test_boot_decision);
   RUN_TEST(test_handoff_record_is_taken_once);
   RUN_TEST(test_handoff_record_rejects_noise);
+  RUN_TEST(test_handoff_record_matches_rust);
   RUN_TEST(test_handoff_sink);
   RUN_TEST(test_application_hands_off_and_bootloader_updates);
   RUN_TEST(test_bootloader_in_maintenance_means_the_board_gave_up);

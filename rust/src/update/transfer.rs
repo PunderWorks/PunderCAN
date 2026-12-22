@@ -21,6 +21,7 @@
 //! reports health WARNING for [`WARNING_MS`]. [`Conditions::abort`] before the slot is selected
 //! also ends it.
 
+use super::bootloader::HandoffRecord;
 use super::descriptor::Scanner;
 use super::image::{ImageCheck, ImageError};
 use super::marker::Marker;
@@ -237,6 +238,56 @@ impl Update {
             error: R::ERROR_OK,
             optional_error_message: Default::default(),
         }
+    }
+
+    /// Answers `BeginFirmwareUpdate` for an application that hands updates to its CAN bootloader
+    /// ([`super::bootloader`]) instead of writing flash itself, as C++'s `HandoffSink`. It refuses
+    /// as [`Update::begin`] does, except that rollback doesn't matter (the bootloader keeps the
+    /// board updatable). On `ERROR_OK` it returns the record to write into the handoff RAM; the
+    /// update then waits only for the restart ([`Step::Restart`] after [`RESTART_DELAY_MS`], once
+    /// [`Conditions::may_restart`]).
+    pub fn begin_handoff(
+        &mut self,
+        caller: u8,
+        req: &BeginFirmwareUpdateRequest,
+        cond: Conditions,
+        now_ms: u64,
+    ) -> (BeginFirmwareUpdateResponse, Option<HandoffRecord>) {
+        let board = Board {
+            rollback: true,
+            ..self.board
+        };
+        let saved = core::mem::replace(&mut self.board, board);
+        let resp = self.begin(caller, req, cond);
+        self.board = saved;
+        if resp.error != BeginFirmwareUpdateResponse::ERROR_OK {
+            return (resp, None);
+        }
+        let record = HandoffRecord::new(self.server, self.path.path.as_slice());
+        self.phase = Phase::Restarting { since_ms: now_ms };
+        (resp, Some(record))
+    }
+
+    /// Starts an update with no `BeginFirmwareUpdate` request: the bootloader, given a
+    /// [`HandoffRecord`] (as C++'s `Updatee::startFrom`). `GetInfo` goes out on the next
+    /// [`Update::poll`]. False, changing nothing, if an update is running, `server` isn't a node
+    /// ID, or `path` is empty or longer than a `file.Path` holds.
+    pub fn start_from(&mut self, server: u8, path: &[u8]) -> bool {
+        if self.in_progress()
+            || !(1..=127).contains(&server)
+            || path.is_empty()
+            || path.len() > super::bootloader::MAX_PATH
+        {
+            return false;
+        }
+        *self = Self {
+            phase: Phase::Info { req: None },
+            server,
+            path: Path::from(path),
+            next_transfer_id: self.next_transfer_id,
+            ..Self::new(self.board, self.slot)
+        };
+        true
     }
 
     /// The next thing to do, or `None` to wait (for a response, or for the board to allow the
@@ -669,6 +720,61 @@ mod tests {
             }
             false
         }
+    }
+
+    #[test]
+    fn handing_off_answers_ok_and_only_restarts() {
+        let mut u = Update::new(
+            Board {
+                rollback: false, // doesn't matter when the bootloader does the update
+                ..BOARD
+            },
+            SLOT,
+        );
+        let (resp, record) = u.begin_handoff(AMIDALA, &begin_req(0), IDLE, 1000);
+        assert_eq!(resp.error, R::ERROR_OK);
+        let record = record.unwrap();
+        assert_eq!(
+            (record.source, record.path()),
+            (AMIDALA, &b"fw/dps.bin"[..])
+        );
+        assert!(u.in_progress());
+        assert_eq!(u.poll(IDLE, 1050), None); // the pause
+        assert_eq!(u.poll(BUSY, 1200), None); // the board's rule
+        assert_eq!(u.poll(IDLE, 1200), Some(Step::Restart));
+        // The record round-trips through the handoff RAM.
+        let mut ram = [0u8; HandoffRecord::SIZE];
+        record.write(&mut ram);
+        assert_eq!(HandoffRecord::take(&mut ram), Some(record));
+        // A second request is refused while it restarts; a named source is the server.
+        let (resp, record) = u.begin_handoff(AMIDALA, &begin_req(0), IDLE, 1300);
+        assert_eq!((resp.error, record), (R::ERROR_IN_PROGRESS, None));
+        let mut u = Update::new(BOARD, SLOT);
+        let (_, record) = u.begin_handoff(AMIDALA, &begin_req(12), IDLE, 0);
+        assert_eq!(record.unwrap().source, 12);
+        // Refusals as begin's.
+        let mut u = Update::new(BOARD, SLOT);
+        let (resp, record) = u.begin_handoff(AMIDALA, &begin_req(0), BUSY, 0);
+        assert_eq!((resp.error, record), (R::ERROR_INVALID_MODE, None));
+        assert!(!u.in_progress());
+    }
+
+    #[test]
+    fn the_bootloader_starts_from_a_record() {
+        let img = good_image(5_000);
+        let mut sim = Sim::new(img.clone());
+        assert!(!sim.u.start_from(0, b"fw/dps.bin"));
+        assert!(!sim.u.start_from(AMIDALA, b""));
+        assert!(!sim.u.start_from(AMIDALA, &[b'p'; 201]));
+        assert!(sim.u.start_from(AMIDALA, b"fw/dps.bin"));
+        assert!(!sim.u.start_from(AMIDALA, b"fw/dps.bin")); // already running
+        assert!(
+            matches!(sim.u.poll(IDLE, 0), Some(Step::GetInfo { server: AMIDALA, path, .. }) if path.path.as_slice() == b"fw/dps.bin")
+        );
+        let mut sim = Sim::new(img.clone());
+        assert!(sim.u.start_from(AMIDALA, b"fw/dps.bin"));
+        assert!(sim.run(60_000), "{:?}", sim.u.failure());
+        assert_eq!(&sim.flash[..img.len()], &img[..]);
     }
 
     #[test]

@@ -10,7 +10,10 @@
 //! - [`transfer`]: the update itself, from `BeginFirmwareUpdate` to the restart. The board says
 //!   when it may start, must stop and may restart ([`transfer::Conditions`]).
 //! - [`confirm`]: after the restart, keep the new image or roll it back.
+//! - [`bootloader`]: for a board with one image and a CAN bootloader (the STM32 bridge): the
+//!   handoff record, the stamped image check and the boot decision.
 
+pub mod bootloader;
 pub mod confirm;
 pub mod descriptor;
 pub mod image;

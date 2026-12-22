@@ -1212,6 +1212,21 @@ bootloader's 1.5 s listening phase).
   board that never restarted. A real image takes several seconds.
 - `scripts/stamp_image.py`, tested, and `scripts/count_descriptors.py` taught to report the stamp.
 
+### The bootloader core in Rust
+
+The `pundercan` crate has the same core, byte for byte, so a Rust board could use the same
+bootloader scheme:
+
+- `update::bootloader::HandoffRecord` writes and takes the same 212-byte record (`HDOF`, source,
+  path length, the path, CRC-32). Both tests check the same golden bytes.
+- `check_image`, `image_crc`, `image_stamped` and `boot_decision` match `checkImage`, `imageCrc`,
+  `imageStamped` and `bootDecision`. The Rust test stamps the same image as the C++ test and as
+  `stamp_image.py` and gets the same CRC (`0x394F0D63`).
+- `Update::begin_handoff` is `HandoffSink`: it answers `BeginFirmwareUpdate` and returns the record
+  to write, and the update then only restarts. `Update::start_from` is `Updatee::startFrom`.
+- `crc32_update` chains a CRC-32 as C++'s `crc32(data, len, crc)` does, and
+  `AppDescriptor::to_bytes` gives the descriptor's 80 bytes.
+
 ### The STM32 adapter (DroidCANBridge PR #16, v0.2.0, 2026-12-21, on PunderCAN v0.5.1)
 
 DroidCANBridge built the bootloader on this core: the flash sink, the handoff RAM, the linker
@@ -1442,8 +1457,9 @@ C++ features missing from Rust:
 - Serial bridging: `SerialBridge`/`SerialBridgePort` and `SerialHost`/`SerialLink`.
 - `SafetyStop`, `TextCommandServer`/`Client`, `CapiExchangeServer`/`Client`, `BusMonitor`.
 - The firmware-update server side: `Updater` and `FileServer` (Amidala serves images).
-- The STM32 bootloader core: `HandoffRecord`, `imageStamped()`/`imageCrcOk()`, `bootDecision()`,
-  `HandoffSink`, `Updatee::startFrom()`.
+- ~~The STM32 bootloader core: `HandoffRecord`, `imageStamped()`/`imageCrcOk()`, `bootDecision()`,
+  `HandoffSink`, `Updatee::startFrom()`~~. Rust has it now in `update::bootloader` and `Update`
+  (see "The bootloader core in Rust").
 
 Rust features missing from C++:
 
