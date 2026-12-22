@@ -39,6 +39,8 @@ work lands as separate PRs:
 19. Feature parity between the libraries: the node core, service helpers, serial bridging,
     bootloader core and firmware-update server in Rust; the param server, ESP image check and
     update marker in C++ *(done, v0.11.0)*
+20. Vocalizer CAN's node ID: `node_ids::kVocalizer` (C++) and `node_ids::VOCALIZER` (Rust), 50
+    *(done, v0.12.0)*
 
 ## The PunderWorks CAN bus
 
@@ -68,7 +70,7 @@ boards on different versions still talk to each other, is in [CHANGELOG.md](CHAN
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.11.0
+	https://github.com/PunderWorks/PunderCAN.git#v0.12.0
 ```
 
 A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN adapter,
@@ -76,7 +78,7 @@ A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.11.0
+	https://github.com/PunderWorks/PunderCAN.git#v0.12.0
 	https://github.com/PunderWorks/CapabilitiesAPI.git#v0.2.0
 ```
 
@@ -151,7 +153,7 @@ Rust boards add the crate from the same tag:
 
 ```toml
 [dependencies]
-pundercan = { git = "https://github.com/PunderWorks/PunderCAN", tag = "v0.11.0" }
+pundercan = { git = "https://github.com/PunderWorks/PunderCAN", tag = "v0.12.0" }
 ```
 
 It is `no_std` with no heap. A board keeps its own state, parameter table, flash glue and update
