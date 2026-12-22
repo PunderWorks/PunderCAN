@@ -1381,6 +1381,24 @@ DPS's `dps-core` moved here as the `pundercan` crate in `rust/`.
   which is GPL-2.0-only; Jessica, the sole author of DPS's `src/core`, relicensed the moved
   modules as MIT for this crate on 2026-12-21. DPS itself keeps its license.
 
+## Parameters
+
+A board serves `uavcan.protocol.param.GetSet` and `ExecuteOpcode` from its own parameter table,
+in both libraries: Rust's `dronecan::param` and C++'s `param_server.h`. They are plain functions
+over the decoded request, not node features: the board decodes in its handler, calls them and
+sends the response.
+
+- The board implements `ParamTable`: find a parameter by name or by index (for walking the
+  table), its definition (name, default, min, max), get, and set. Set converts between integer and
+  real as the parameter needs and returns whether the value changed. Values are integers (booleans
+  are 0 or 1) or reals; string parameters aren't supported.
+- `get_set` / `answerGetSet` finds the parameter by name, or by index when the name is empty. An
+  unknown name, or one that isn't valid UTF-8, gets an empty response, as the standard requires.
+  A value in the request is set first; a refused value is ignored and the current one returned. It
+  reports which parameter changed, so the board decides when to save.
+- `opcode` / `paramOpcode` says whether ExecuteOpcode asks to save or erase. Both are flash work
+  the board does, and `execute_opcode_response` / `executeOpcodeResponse` builds the answer.
+
 ## C++ and Rust parity
 
 From 2026-12-21 (Jessica), everything added to one library is added to the other in the same PR,
@@ -1410,8 +1428,8 @@ C++ features missing from Rust:
 
 Rust features missing from C++:
 
-- `param`: GetSet and ExecuteOpcode served from a board's `ParamTable` (C++ has only the generated
-  types).
+- ~~`param`: GetSet and ExecuteOpcode served from a board's `ParamTable`~~. C++ has it now as
+  `param_server.h` (see "Parameters" below).
 - `update::image`: the ESP image check (C++ boards rely on ESP-IDF's OTA check).
 - `update::marker`: the update marker (`DPUM`) for a board without ESP-IDF's OTA rollback.
 
