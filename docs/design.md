@@ -541,6 +541,30 @@ GetNodeInfo answers and replies use a stack-allocated `uavcan_protocol_GetNodeIn
 about 380 B: size the bridge's stack for it. `scripts/size_m0.sh` measures this, and CI's
 "Cortex-M0+ Size Report" job prints it on every PR (report only).
 
+### The node core in Rust
+
+`dronecan::node_core::Node` in the `pundercan` crate is the same node: the same states, constants
+(`LISTEN_MS`, `OFFLINE_MS`, `INFO_TRIES`, the ask delay), node table, pins and eviction, events,
+NodeStatus and GetNodeInfo read straight from their frames, conflict detection, and calls with
+retries and per-pair transfer IDs (`client`, `transfer_ids`). `rust/tests/node_core.rs` runs it
+on a simulated bus and follows `test/test_node` case for case.
+
+It differs only where Rust and no heap call for it:
+
+- Sizes are const generics with defaults (`Node<NODES, SUBS, PINS, PENDING, RETRY, TIDS, TX,
+  RX_SLOTS, RX_CAP, EVENTS>`), as `StaticNode`'s template sizes.
+- Nothing is stored about the bus. `on_frame`, `tick`, `broadcast`, `respond` and `call` take
+  the `CanBus` to send on.
+- No callbacks. `on_frame` returns the transfer the application gets (`Received`): a message or
+  request it subscribed to, or a call's response. Node events and calls that ended without one
+  queue up as `Event`s, read with `next_event`. A full queue drops the event and counts it in
+  `Stats::events_lost`, so read them every loop.
+- Subscriptions carry an optional `accept_from` filter that gets the sender's table row, in place
+  of `acceptFrom`'s context pointer.
+- Frames wait in `tx_queue::TxQueue`, highest priority first, a transfer queued whole or not at
+  all. `queue_stats()` is `poolStats()` for it, and `Stats::rx_out_of_memory` counts transfers
+  the reassembler had no slot or room for.
+
 ## ESP32 TWAI adapter (PR 4)
 
 Implemented. Two parts, so the logic is tested natively and the adapter stays thin:
@@ -1452,8 +1476,9 @@ these against the C encoder's bytes for the same values.
 
 C++ features missing from Rust:
 
-- Node core: the node table with discovery and pins, the `Client` (pending calls with timeouts),
-  subscriptions and listeners. Rust has frames, reassembly, NodeStatus and the GetNodeInfo answer.
+- ~~Node core: the node table with discovery and pins, the `Client` (pending calls with timeouts),
+  subscriptions and listeners~~. Rust has it now in `dronecan::node_core` (see "The node core in
+  Rust").
 - Serial bridging: `SerialBridge`/`SerialBridgePort` and `SerialHost`/`SerialLink`.
 - `SafetyStop`, `TextCommandServer`/`Client`, `CapiExchangeServer`/`Client`, `BusMonitor`.
 - The firmware-update server side: `Updater` and `FileServer` (Amidala serves images).

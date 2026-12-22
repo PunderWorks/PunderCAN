@@ -7,18 +7,25 @@
 //! - [`types`]: the messages and services, standard and `punderworks.*`.
 //! - [`param`]: `param.GetSet` and `param.ExecuteOpcode` over a board's own table.
 //! - [`node`]: NodeStatus and GetNodeInfo helpers.
+//! - [`node_core`]: the node itself (C++ `Node`): NodeStatus, the GetNodeInfo server, the node
+//!   table with discovery and pins, request calls ([`client`]) and subscriptions, sending through
+//!   [`tx_queue`] with per-pair transfer IDs ([`transfer_ids`]).
 //!
 //! The vendor definitions are in `../dsdl/punderworks/`.
 
 pub mod bit_timing;
 pub mod bits;
+pub mod client;
 pub mod crc;
 pub mod float16;
 pub mod frame;
 pub mod node;
+pub mod node_core;
 pub mod param;
 pub mod rx;
+pub mod transfer_ids;
 pub mod tx;
+pub mod tx_queue;
 pub mod types;
 
 use frame::{Header, TransferKind};
