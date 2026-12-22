@@ -101,6 +101,15 @@ impl<const SLOTS: usize, const CAP: usize> Reassembler<SLOTS, CAP> {
         }
     }
 
+    /// Drops every transfer in progress and answers to `local_node_id` from now on (a node that
+    /// restarts with a new ID).
+    pub fn reset(&mut self, local_node_id: u8) {
+        self.local_node_id = local_node_id;
+        for slot in &mut self.slots {
+            slot.key = None;
+        }
+    }
+
     /// Feeds one received frame. `signature` returns the data type signature for transfers this
     /// node wants (by header), or `None` to ignore them. Service transfers addressed to another
     /// node are ignored too. Returns the transfer when this frame completes one.
