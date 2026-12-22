@@ -442,7 +442,7 @@ static void test_pins_are_sized_by_the_board() {
   delete amidala;
 }
 
-// Amidala on a full bus: DPS and its circuits, the body, the dome, ten
+// Amidala on a full bus: DPS and its circuits, the vocalizer, the body, the dome, ten
 // WirelessCAN gateways and all thirty bridges (every bridge pinned) are in
 // its table at once, and every one is identified. The bridges are
 // BridgeNodes and the rest SmallNodes (as the bridge bootloader is), all
@@ -452,13 +452,13 @@ static void test_pins_are_sized_by_the_board() {
 static void test_amidala_tracks_a_full_bus() {
   SimBus bus;
   AmidalaNode *amidala = new AmidalaNode;
-  std::vector<uint8_t> ids = {node_ids::kDpsBase, node_ids::kDpsBase + 1, node_ids::kDpsBase + 2, 20, 21};
+  std::vector<uint8_t> ids = {node_ids::kDpsBase, node_ids::kDpsBase + 1, node_ids::kDpsBase + 2, node_ids::kVocalizer, 20, 21};
   for (uint8_t id = node_ids::kWirelessMin; id <= node_ids::kWirelessMax; id++) ids.push_back(id);
   for (uint8_t id = node_ids::kBridgeMin; id <= node_ids::kBridgeMax; id++) {
     ids.push_back(id);
     TEST_ASSERT_TRUE(amidala->pin(id));
   }
-  TEST_ASSERT_EQUAL(45, ids.size());
+  TEST_ASSERT_EQUAL(46, ids.size());
   std::vector<Node *> others;
   for (uint8_t id : ids) {
     Node *n = node_ids::isBridge(id) ? static_cast<Node *>(new BridgeNode) : new SmallNode;

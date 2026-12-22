@@ -25,7 +25,7 @@ types, the wire encoding and the firmware-update logic, as `no_std` Rust. See
 | Protocol | DroneCAN (UAVCAN v0) over libcanard. Not Cyphal. |
 | Physical | Classic CAN 2.0B, 29-bit IDs, 1 Mbit/s. No CAN FD: Amidala's ESP32-S3 has classic CAN only. |
 | Bit timing | 1 Mbit/s, sample point 80 %. See [Bit timing](#bit-timing). |
-| Node IDs | Static for now: Amidala 10, WirelessCAN 40–49, DPS 60 + circuit (61, 62), DroidCANBridge 70–99 (one each in the two blocks; no other board takes an ID in either). The numbers are constants in `punder_can/node_ids.h` and the Rust crate's `node_ids`. Dynamic allocation, with Amidala as allocator, later. |
+| Node IDs | Static for now: Amidala 10, WirelessCAN 40–49, Vocalizer CAN 50, DPS 60 + circuit (61, 62), DroidCANBridge 70–99 (one each in the two blocks; no other board takes an ID in either, or takes 50). The numbers are constants in `punder_can/node_ids.h` and the Rust crate's `node_ids`. Dynamic allocation, with Amidala as allocator, later. |
 | Priorities | 8 safety and events, 16 data, 24 status. Responses take their request's priority. (These are libcanard's `HIGH`, `MEDIUM` and `LOW` values.) |
 | Vendor IDs | Register in [`docs/ids.md`](ids.md). See [Vendor IDs](#vendor-ids). |
 
@@ -1561,6 +1561,7 @@ Rust features missing from C++:
 | Static node IDs (Amidala 10, DPS 60 + circuit) | Decided |
 | DroidCANBridge node IDs 70–99, constants in `punder_can/node_ids.h` | Decided |
 | WirelessCAN node IDs 40–49 (Jessica, 2026-12-21), in `node_ids.h` and the Rust `node_ids` | Decided |
+| Vocalizer CAN node ID 50, its own (Jessica, 2026-12-22), in `node_ids.h` and the Rust `node_ids` | Decided |
 | Priorities 8 / 16 / 24 | Decided |
 | License: MIT, like libcanard and the DroneCAN DSDL | Decided |
 | Standard bit timing: 1 Mbit/s, 80 % sample point | Decided |
