@@ -63,7 +63,8 @@ work lands as separate PRs:
 
 ## Using it
 
-Add it to a PlatformIO environment with a pinned tag:
+Add it to a PlatformIO environment with a pinned tag. What changed in each release, and whether
+boards on different versions still talk to each other, is in [CHANGELOG.md](CHANGELOG.md).
 
 ```ini
 lib_deps =
