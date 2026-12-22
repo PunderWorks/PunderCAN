@@ -1390,10 +1390,13 @@ never add to this list.
 
 PunderWorks types missing from Rust:
 
-- `punderworks.serial.Data`, `Credit`, `Configure`, `GetPortInfo`
-- `punderworks.protocol.Safety`
-- `punderworks.command.Text`
-- `punderworks.audio.Play`, `Control`, `Status`
+- ~~`punderworks.serial.Data`, `Credit`, `Configure`, `GetPortInfo`~~ (v0.10.0)
+- ~~`punderworks.protocol.Safety`~~ (v0.10.0)
+- ~~`punderworks.command.Text`~~ (v0.10.0)
+- ~~`punderworks.audio.Play`, `Control`, `Status`~~ (v0.10.0)
+
+Every type in [ids.md](ids.md) is now in both libraries. `rust/tests/punderworks_wire.rs` checks
+these against the C encoder's bytes for the same values.
 
 C++ features missing from Rust:
 

@@ -35,6 +35,7 @@ work lands as separate PRs:
 16. GetNodeInfo asks spread by node ID, and requests answered without libcanard, so a full bus can
     start together *(done, v0.8.2)*
 17. CAPI exchange in the Rust crate: `punderworks.capi.Exchange` *(done, v0.9.0)*
+18. Every PunderWorks type in Rust: serial, Safety, Text and audio *(done, v0.10.0)*
 
 ## The PunderWorks CAN bus
 
@@ -63,7 +64,7 @@ Add it to a PlatformIO environment with a pinned tag:
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.9.0
+	https://github.com/PunderWorks/PunderCAN.git#v0.10.0
 ```
 
 A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN adapter,
@@ -71,7 +72,7 @@ A board that speaks CAPI over CAN also adds CapabilitiesAPI and includes its CAN
 
 ```ini
 lib_deps =
-	https://github.com/PunderWorks/PunderCAN.git#v0.9.0
+	https://github.com/PunderWorks/PunderCAN.git#v0.10.0
 	https://github.com/PunderWorks/CapabilitiesAPI.git#v0.2.0
 ```
 
@@ -146,7 +147,7 @@ Rust boards add the crate from the same tag:
 
 ```toml
 [dependencies]
-pundercan = { git = "https://github.com/PunderWorks/PunderCAN", tag = "v0.9.0" }
+pundercan = { git = "https://github.com/PunderWorks/PunderCAN", tag = "v0.10.0" }
 ```
 
 It is `no_std` with no heap. A board keeps its own state, parameter table, flash glue and update
