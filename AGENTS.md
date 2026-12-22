@@ -27,6 +27,12 @@ settled there. Vendor IDs are assigned only in [docs/ids.md](docs/ids.md).
   in the PR. Changes to comments or constants don't change the signature.
 - **Shipped IDs are permanent.** Never reuse or renumber a data type ID that has shipped. Add a new
   type instead.
+- **Feature parity between C++ and Rust** (Jessica, 2026-12-21). Anything added to one library is
+  added to the other in the same PR, with tests on both sides: a type, a helper, a node feature,
+  a fix to shared logic. The only exceptions are chip adapters (the ESP32 TWAI wrapper, a board's
+  flash glue), which aren't features. The gaps from before the rule are listed in
+  [docs/design.md](docs/design.md), "C++ and Rust parity". Close one there when you fill it, and
+  never add to that list.
 - Prefer small, focused classes and functions with clear responsibilities.
 
 ## Other repos

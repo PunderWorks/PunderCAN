@@ -1381,6 +1381,37 @@ DPS's `dps-core` moved here as the `pundercan` crate in `rust/`.
   which is GPL-2.0-only; Jessica, the sole author of DPS's `src/core`, relicensed the moved
   modules as MIT for this crate on 2026-12-21. DPS itself keeps its license.
 
+## C++ and Rust parity
+
+From 2026-12-21 (Jessica), everything added to one library is added to the other in the same PR,
+with tests on both sides (AGENTS.md, "Feature parity"). Chip adapters are the only exception. These
+gaps were already there when the rule was set. Close each one in its own PR and strike it here;
+never add to this list.
+
+PunderWorks types missing from Rust:
+
+- `punderworks.serial.Data`, `Credit`, `Configure`, `GetPortInfo`
+- `punderworks.protocol.Safety`
+- `punderworks.command.Text`
+- `punderworks.audio.Play`, `Control`, `Status`
+
+C++ features missing from Rust:
+
+- Node core: the node table with discovery and pins, the `Client` (pending calls with timeouts),
+  subscriptions and listeners. Rust has frames, reassembly, NodeStatus and the GetNodeInfo answer.
+- Serial bridging: `SerialBridge`/`SerialBridgePort` and `SerialHost`/`SerialLink`.
+- `SafetyStop`, `TextCommandServer`/`Client`, `CapiExchangeServer`/`Client`, `BusMonitor`.
+- The firmware-update server side: `Updater` and `FileServer` (Amidala serves images).
+- The STM32 bootloader core: `HandoffRecord`, `imageStamped()`/`imageCrcOk()`, `bootDecision()`,
+  `HandoffSink`, `Updatee::startFrom()`.
+
+Rust features missing from C++:
+
+- `param`: GetSet and ExecuteOpcode served from a board's `ParamTable` (C++ has only the generated
+  types).
+- `update::image`: the ESP image check (C++ boards rely on ESP-IDF's OTA check).
+- `update::marker`: the update marker (`DPUM`) for a board without ESP-IDF's OTA rollback.
+
 ## Decisions log
 
 | Decision | Status |
@@ -1403,6 +1434,7 @@ DPS's `dps-core` moved here as the `pundercan` crate in `rust/`.
 | CAPI exchange: service 243 in a new `punderworks.capi` block, one CAPI line per call by index, never resent | Proposed |
 | Wireless link status: message 20700 with up to 6 nested peers, 1 Hz, priority 24 | Decided |
 | NodeStatus decoded from its frame, never through libcanard, so it holds no pool (v0.8.1) | Decided |
+| Feature parity: anything added to the C++ or the Rust library goes into the other in the same PR; chip adapters excepted (Jessica, 2026-12-21) | Decided |
 | `punderworks.capi.Exchange` in the Rust crate, type only, no server helper (v0.9.0) | Decided |
 | GetNodeInfo asks wait an ID-based delay (25 ms steps, up to 1575 ms); requests to us answered from the frame, without libcanard (v0.8.2) | Decided |
 | Sizes the board picks (v0.8.0): StaticNode's `MaxPins`, `StaticSerialHost<MaxLinks, InfoSlots>`; `AmidalaNode` tracks a full bus (48 rows, 32 pins, 64 pending calls, 8 KB pool) in PSRAM | Decided |
