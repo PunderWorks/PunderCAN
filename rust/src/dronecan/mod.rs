@@ -11,18 +11,27 @@
 //!   table with discovery and pins, request calls ([`client`]) and subscriptions, sending through
 //!   [`tx_queue`] with per-pair transfer IDs ([`transfer_ids`]).
 //!
+//! - [`safety`], [`text_command`], [`capi_exchange`]: the PunderWorks service helpers over the
+//!   node; [`bus_monitor`]: the portable half of a CAN adapter.
+//!
 //! The vendor definitions are in `../dsdl/punderworks/`.
 
 pub mod bit_timing;
 pub mod bits;
+pub mod bus_monitor;
+pub mod capi_exchange;
 pub mod client;
 pub mod crc;
+#[cfg(test)]
+pub(crate) mod fake;
 pub mod float16;
 pub mod frame;
 pub mod node;
 pub mod node_core;
 pub mod param;
 pub mod rx;
+pub mod safety;
+pub mod text_command;
 pub mod transfer_ids;
 pub mod tx;
 pub mod tx_queue;

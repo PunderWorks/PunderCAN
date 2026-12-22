@@ -30,6 +30,37 @@ pub trait CanBus {
     fn send(&mut self, frame: &Frame) -> bool;
 }
 
+/// A node together with the bus it sends on: what the service helpers (`safety`,
+/// `text_command`, `capi_exchange`) send through. [`Node::on_bus`] gives one; tests can fake it.
+pub trait Transport {
+    fn now_ms(&self) -> u32;
+    /// As [`Node::broadcast`].
+    fn broadcast(
+        &mut self,
+        data_type_id: u16,
+        signature: u64,
+        transfer_id: &mut TransferId,
+        prio: u8,
+        payload: &[u8],
+    ) -> bool;
+    /// As [`Node::respond`].
+    fn respond(
+        &mut self,
+        request: &Header,
+        transfer_id: u8,
+        signature: u64,
+        payload: &[u8],
+    ) -> bool;
+    /// As [`Node::call`].
+    fn call(&mut self, spec: &CallSpec, payload: &[u8]) -> Option<CallHandle>;
+}
+
+/// A node and its bus, borrowed together ([`Node::on_bus`]).
+pub struct OnBus<'a, N, B> {
+    pub node: &'a mut N,
+    pub bus: &'a mut B,
+}
+
 /// What this node reports when asked (GetNodeInfo).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Identity {
@@ -1318,5 +1349,63 @@ impl<
 
     pub fn queue_free(&self) -> usize {
         self.core.tx.free()
+    }
+
+    /// This node with the bus it sends on, for the service helpers.
+    pub fn on_bus<'a, B: CanBus>(&'a mut self, bus: &'a mut B) -> OnBus<'a, Self, B> {
+        OnBus { node: self, bus }
+    }
+}
+
+impl<
+    B: CanBus,
+    const NODES: usize,
+    const SUBS: usize,
+    const PINS: usize,
+    const PENDING: usize,
+    const RETRY: usize,
+    const TIDS: usize,
+    const TX: usize,
+    const RX_SLOTS: usize,
+    const RX_CAP: usize,
+    const EVENTS: usize,
+> Transport
+    for OnBus<'_, Node<NODES, SUBS, PINS, PENDING, RETRY, TIDS, TX, RX_SLOTS, RX_CAP, EVENTS>, B>
+{
+    fn now_ms(&self) -> u32 {
+        self.node.now_ms()
+    }
+
+    fn broadcast(
+        &mut self,
+        data_type_id: u16,
+        signature: u64,
+        transfer_id: &mut TransferId,
+        prio: u8,
+        payload: &[u8],
+    ) -> bool {
+        self.node.broadcast(
+            data_type_id,
+            signature,
+            transfer_id,
+            prio,
+            payload,
+            self.bus,
+        )
+    }
+
+    fn respond(
+        &mut self,
+        request: &Header,
+        transfer_id: u8,
+        signature: u64,
+        payload: &[u8],
+    ) -> bool {
+        self.node
+            .respond(request, transfer_id, signature, payload, self.bus)
+    }
+
+    fn call(&mut self, spec: &CallSpec, payload: &[u8]) -> Option<CallHandle> {
+        self.node.call(spec, payload, self.bus)
     }
 }
