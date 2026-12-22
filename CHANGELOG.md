@@ -14,6 +14,16 @@ boards on this one (a changed data type signature means every board using
 that type moves together), and what a board must change in its own code to
 bump.
 
+## [0.12.0](https://github.com/PunderWorks/PunderCAN/releases/tag/v0.12.0) - 2026-12-22
+
+### Compatibility
+- **Wire-compatible with 0.11.0.** No DSDL or signature changes.
+- **Nothing to change to bump.** Existing C++ and Rust APIs are unchanged. No board took node ID 50 before.
+
+### Added
+- **Node ID 50 for Vocalizer CAN**, the HCR vocalizer's own CAN node: `node_ids::kVocalizer` in C++ and `node_ids::VOCALIZER` in Rust, checked against each other. It sits outside the WirelessCAN and DroidCANBridge blocks, and Amidala's full-bus test includes it. (#41)
+- **`CHANGELOG.md`**, backfilled to v0.1.0. Each entry is its release's notes, and CI's `changelog` job fails a version bump without a dated entry. (#40)
+
 ## [0.11.0](https://github.com/PunderWorks/PunderCAN/releases/tag/v0.11.0) - 2026-12-21
 
 The C++ library and the Rust crate now have the same features: every gap in
