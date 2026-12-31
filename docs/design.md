@@ -25,7 +25,7 @@ types, the wire encoding and the firmware-update logic, as `no_std` Rust. See
 | Protocol | DroneCAN (UAVCAN v0) over libcanard. Not Cyphal. |
 | Physical | Classic CAN 2.0B, 29-bit IDs, 1 Mbit/s. No CAN FD: Amidala's ESP32-S3 has classic CAN only. |
 | Bit timing | 1 Mbit/s, sample point 80 %. See [Bit timing](#bit-timing). |
-| Node IDs | Static for now: Amidala 10, WirelessCAN 40–49, Vocalizer CAN 50, DPS 60 + circuit (61, 62), DroidCANBridge 70–99 (one each in the two blocks; no other board takes an ID in either, or takes 50). A droid has one vocalizer: on a CAN droid it is either Vocalizer CAN at 50 or an HCR behind a DroidCANBridge (an ID in 70–99, found by its port's label and profile), never both, and a bridge never takes 50. The numbers are constants in `punder_can/node_ids.h` and the Rust crate's `node_ids`. Dynamic allocation, with Amidala as allocator, later. |
+| Node IDs | Static for now: Amidala 10, WirelessCAN 40–49, Vocalizer CAN 50, DPS 60 + circuit (61, 62), DroidCANBridge 70–99, MaestroCAN 100–119 (one each in the three blocks; no other board takes an ID in any of them, or takes 50). A MaestroCAN picks its own free ID in its block and keeps it (see *MaestroCAN node IDs*). A droid has one vocalizer: on a CAN droid it is either Vocalizer CAN at 50 or an HCR behind a DroidCANBridge (an ID in 70–99, found by its port's label and profile), never both, and a bridge never takes 50. The numbers are constants in `punder_can/node_ids.h` and the Rust crate's `node_ids`. Dynamic allocation, with Amidala as allocator, later. |
 | Priorities | 8 safety and events, 16 data, 24 status. Responses take their request's priority. (These are libcanard's `HIGH`, `MEDIUM` and `LOW` values.) |
 | Vendor IDs | Register in [`docs/ids.md`](ids.md). See [Vendor IDs](#vendor-ids). |
 
@@ -398,6 +398,15 @@ Design notes on the API:
 
   It leaves `kIdConflict` only through `stop()` and `start()`. The application decides what to do:
   Amidala shows it in the web UI, and DPS's equivalent is a config fix.
+- **MaestroCAN node IDs.** MaestroCAN boards run identical firmware and a droid may have several, so
+  each picks its own ID in 100–119. This is the board's firmware, not the library's:
+  - The first choice comes from the STM32's unique ID. The board skips IDs it has heard, and saves
+    the one it joins with. It uses the saved ID from then on.
+  - On `kIdConflict` it picks another free ID, calls `stop()` and `start()`, and saves the new one.
+  - It waits a random time before each `start()`. Boards powered on together otherwise leave the
+    listening phase together, with uptimes too close for the 1 s conflict test, and would share an
+    ID unnoticed. With the delay, the later one hears the first and moves.
+  - An ID can therefore change. Address a MaestroCAN by its `GetPortInfo` label, never by ID.
 - **Bridges must not echo.** A requirement on WirelessCAN and any other forwarder: never re-emit a
   frame onto the bus it was received from, and never forward in a loop when three or more boards
   bridge the same buses. The uptime rule above keeps a stray echo from taking a node off the bus,
@@ -1561,6 +1570,7 @@ Rust features missing from C++:
 | Static node IDs (Amidala 10, DPS 60 + circuit) | Decided |
 | DroidCANBridge node IDs 70–99, constants in `punder_can/node_ids.h` | Decided |
 | WirelessCAN node IDs 40–49 (Jessica, 2026-12-21), in `node_ids.h` and the Rust `node_ids` | Decided |
+| MaestroCAN node IDs 100–119 (Jessica, 2026-12-30), picked by each board itself and saved, in `node_ids.h` and the Rust `node_ids` | Decided |
 | Vocalizer CAN node ID 50, its own (Jessica, 2026-12-22), in `node_ids.h` and the Rust `node_ids` | Decided |
 | One vocalizer per droid (Jessica, 2026-12-22): Vocalizer CAN at 50 or an HCR behind a DroidCANBridge in 70–99, never both; a bridge carrying an HCR keeps its bridge ID | Decided |
 | Priorities 8 / 16 / 24 | Decided |

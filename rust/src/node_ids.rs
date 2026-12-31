@@ -13,6 +13,10 @@ pub const DPS_BASE: u8 = 60;
 /// DroidCANBridge's block: every bridge takes an ID here, and no other board may.
 pub const BRIDGE_MIN: u8 = 70;
 pub const BRIDGE_MAX: u8 = 99;
+/// MaestroCAN's block: every MaestroCAN picks a free ID here for itself and keeps it, and no
+/// other board may take one.
+pub const MAESTRO_MIN: u8 = 100;
+pub const MAESTRO_MAX: u8 = 119;
 
 pub const fn is_wireless(id: u8) -> bool {
     id >= WIRELESS_MIN && id <= WIRELESS_MAX
@@ -20,6 +24,10 @@ pub const fn is_wireless(id: u8) -> bool {
 
 pub const fn is_bridge(id: u8) -> bool {
     id >= BRIDGE_MIN && id <= BRIDGE_MAX
+}
+
+pub const fn is_maestro(id: u8) -> bool {
+    id >= MAESTRO_MIN && id <= MAESTRO_MAX
 }
 
 #[cfg(test)]
@@ -30,8 +38,9 @@ mod tests {
     fn blocks() {
         assert!(!is_wireless(39) && is_wireless(40) && is_wireless(49) && !is_wireless(50));
         assert!(!is_bridge(69) && is_bridge(70) && is_bridge(99) && !is_bridge(100));
+        assert!(!is_maestro(99) && is_maestro(100) && is_maestro(119) && !is_maestro(120));
         for id in [AMIDALA, VOCALIZER, DPS_BASE, DPS_BASE + 2] {
-            assert!(!is_wireless(id) && !is_bridge(id));
+            assert!(!is_wireless(id) && !is_bridge(id) && !is_maestro(id));
         }
     }
 
@@ -51,5 +60,7 @@ mod tests {
         assert_eq!(value("kDpsBase"), DPS_BASE);
         assert_eq!(value("kBridgeMin"), BRIDGE_MIN);
         assert_eq!(value("kBridgeMax"), BRIDGE_MAX);
+        assert_eq!(value("kMaestroMin"), MAESTRO_MIN);
+        assert_eq!(value("kMaestroMax"), MAESTRO_MAX);
     }
 }
