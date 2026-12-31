@@ -14,6 +14,18 @@ boards on this one (a changed data type signature means every board using
 that type moves together), and what a board must change in its own code to
 bump.
 
+## [0.13.0](https://github.com/PunderWorks/PunderCAN/releases/tag/v0.13.0) - 2026-12-30
+
+### Compatibility
+- **Wire-compatible with 0.12.0.** No DSDL or signature changes.
+- **Nothing to change to bump.** Existing C++ and Rust APIs are unchanged. No board was assigned a node ID in 100–119 before.
+
+### Added
+- **Node IDs 100–119 for MaestroCAN**, a CAN shield for Pololu Maestros: `node_ids::kMaestroMin`, `kMaestroMax` and `isMaestro()` in C++, and `node_ids::MAESTRO_MIN`, `MAESTRO_MAX` and `is_maestro()` in Rust, checked against each other. Each board picks its own free ID in the block and saves it, so the ID can change: address a MaestroCAN by its `GetPortInfo` label, never by ID. `docs/design.md` has the rules its firmware follows. (#44)
+
+### Changed
+- **One vocalizer per droid**, now written down in `docs/design.md`: either Vocalizer CAN at node 50 or an HCR behind a DroidCANBridge in 70–99, never both. Documentation only. (#43)
+
 ## [0.12.0](https://github.com/PunderWorks/PunderCAN/releases/tag/v0.12.0) - 2026-12-22
 
 ### Compatibility
