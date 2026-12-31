@@ -22,9 +22,14 @@ constexpr uint8_t kDpsBase = 60;          // DroidPowerSense; its circuits follo
 // may.
 constexpr uint8_t kBridgeMin = 70;
 constexpr uint8_t kBridgeMax = 99;
+// MaestroCAN's block: every MaestroCAN picks a free ID here for itself and
+// keeps it, and no other board may take one.
+constexpr uint8_t kMaestroMin = 100;
+constexpr uint8_t kMaestroMax = 119;
 
 constexpr bool isWireless(uint8_t id) { return id >= kWirelessMin && id <= kWirelessMax; }
 constexpr bool isBridge(uint8_t id) { return id >= kBridgeMin && id <= kBridgeMax; }
+constexpr bool isMaestro(uint8_t id) { return id >= kMaestroMin && id <= kMaestroMax; }
 
 }  // namespace node_ids
 }  // namespace punder_can

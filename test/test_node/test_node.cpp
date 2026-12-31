@@ -1255,6 +1255,13 @@ static void test_static_node_ids() {
   TEST_ASSERT_FALSE(node_ids::isBridge(100));
   TEST_ASSERT_FALSE(node_ids::isBridge(node_ids::kAmidala));
   TEST_ASSERT_FALSE(node_ids::isBridge(node_ids::kDpsBase + 2));
+  // MaestroCAN's block starts where the bridges' ends.
+  TEST_ASSERT_EQUAL_UINT8(100, node_ids::kMaestroMin);
+  TEST_ASSERT_EQUAL_UINT8(119, node_ids::kMaestroMax);
+  TEST_ASSERT_FALSE(node_ids::isMaestro(node_ids::kBridgeMax));
+  TEST_ASSERT_TRUE(node_ids::isMaestro(100));
+  TEST_ASSERT_TRUE(node_ids::isMaestro(119));
+  TEST_ASSERT_FALSE(node_ids::isMaestro(120));
   TEST_ASSERT_EQUAL_UINT8(40, node_ids::kWirelessMin);
   TEST_ASSERT_EQUAL_UINT8(49, node_ids::kWirelessMax);
   TEST_ASSERT_FALSE(node_ids::isWireless(39));
